@@ -103,7 +103,7 @@ pub fn on() -> bool {
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(CAPABILITIES).is_ok()
 }
 
-/// The taken types that Windows still opens with another program, as "ZIP".
+/// The taken types that Windows opens with another program, or asks the user about, as "ZIP".
 pub fn others() -> Vec<String> {
     taken().filter(|ext| opens_with(ext).is_some_and(|id| id != prog_id(ext))).map(|ext| ext[1..].to_uppercase()).collect()
 }

@@ -517,9 +517,8 @@ fn quick(app: &Rc<App>, s: &State) -> El {
             Some(Ok(text)) => div("sheet").child(div("mark").child(icon(CHECK))).child(words("h2", "", ltr(q.name.clone()))).child(words("p", "", text.clone())),
             Some(Err(text)) => div("sheet").child(div("mark bad").child(icon(CROSS))).child(words("h2", "", ltr(q.name.clone()))).child(words("p", "", text.clone())),
         };
-        let left = q.closes_in.map(|n| trf_os(s.lang, "Closes in {}s", &[&n.to_string()]));
         done.child(words("p", "path", q.place.clone()))
-            .child(div("actions").child(button(app, s.t("Close"), "primary", |_| host::close())).child_if(left.map(|t| words("span", "way", t))))
+            .child(div("actions").child(button(app, s.t("Close"), "primary", |_| host::close())))
     };
     div("quick").child(title_bar(s, false)).child(body)
 }
@@ -591,7 +590,7 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
     let (files_note, files_bad) = match () {
         _ if !s.files_error.is_empty() => (s.files_error.clone(), true),
         _ if !s.files_on || s.files_others.is_empty() => (l(s, "On a double press, and with its icon", "بالضغط مرتين، وتأخذ أيقونته"), false),
-        _ => (format!("{} {}", l(s, "Windows still opens these with another program:", "ما زال ويندوز يفتح هذه ببرنامج آخر:"), ltr(shown)), true),
+        _ => (format!("{} {}", l(s, "Choose FlixRAR in Windows for these:", "اختر FlixRAR من ويندوز لهذه:"), ltr(shown)), true),
     };
     let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Choose in Windows", "اختر من ويندوز"), "", |_| crate::file_types::choose_in_windows()));
     div("page")
@@ -600,9 +599,9 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
         .child(update)
         .child(card(GLOBE, l(s, "Language", "اللغة"), l(s, "Of the window and the right-click menu", "لغة النافذة وقائمة الزر الأيمن"), false).child(language))
         .child(card(SUN, l(s, "Theme", "المظهر"), l(s, "Of this program only", "لهذا البرنامج فقط"), false).child(theme))
-        .child(card(CHECK, l(s, "Close the progress window", "إغلاق نافذة التقدم"), l(s, "By itself when the work is done", "تُغلق وحدها عند انتهاء العمل"), false).child(toggle(app, s.auto_close, |a, on| {
-            crate::settings::save("quick_auto_close", on.into());
-            a.act(|s| s.auto_close = on)
+        .child(card(CHECK, l(s, "Window when the work is done", "نافذة عند انتهاء العمل"), l(s, "After extracting or compressing from the right-click menu", "بعد الاستخراج أو الضغط من الزر الأيمن"), false).child(toggle(app, s.done_window, |a, on| {
+            crate::settings::save("done_window", on.into());
+            a.act(|s| s.done_window = on)
         })))
         .child(card(BOX, l(s, "Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), files_note, files_bad).child_if(choose).child(toggle(app, s.files_on, |a, on| a.set_files(on))))
         .child(card(MENU, l(s, "Right-click menu", "قائمة الزر الأيمن"), menu_note, !s.menu_error.is_empty()).child(toggle(app, s.menu_on, |a, on| a.set_menu(on))))

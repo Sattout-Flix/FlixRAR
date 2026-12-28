@@ -236,7 +236,7 @@ fn view(s: &Rc<Setup>) -> El {
             let others = if c.files && !cfg!(feature = "demo") { file_types::others() } else { Vec::new() };
             let pick = (!others.is_empty()).then(|| {
                 let names = others.iter().take(6).cloned().collect::<Vec<_>>().join(" · ");
-                words("p", "", format!("{} \u{2066}{names}\u{2069}", s.l("Windows still opens these with another program:", "ما زال ويندوز يفتح هذه ببرنامج آخر:")))
+                words("p", "", format!("{} \u{2066}{names}\u{2069}", s.l("Choose FlixRAR in Windows for these:", "اختر FlixRAR من ويندوز لهذه:")))
             });
             let choose = pick.is_some().then(|| button(s, s.l("Choose in Windows", "اختر من ويندوز"), "", |_| file_types::choose_in_windows()));
             div("empty")

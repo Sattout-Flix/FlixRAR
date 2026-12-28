@@ -3,10 +3,14 @@
 ## 1.0.1
 
 ### العربية
+- إصلاح: الملف المضاف إلى أرشيف RAR كان يُقفل بكلمة مرور لم تطلبها. ما أضفته بالإصدار 1.0.0 يُفتح بالعلامة - ككلمة مرور
+- النافذة الصغيرة تُغلق فور انتهاء العمل، ويمكن إبقاؤها من الإعدادات
 - زر «تنزيل WinRAR» عند إنشاء ملف RAR إن لم يكن مثبّتًا، ويفتح موقعه الرسمي
 - بعد تثبيت WinRAR يجده FlixRAR وحده دون إعادة تشغيل
 
 ### English
+- Fixed: a file added to a RAR archive was locked with a password you did not ask for. What version 1.0.0 added opens with - as the password
+- The small window closes as soon as the work is done; the settings can keep it open
 - A 'Download WinRAR' button when you make a RAR file without having it; it opens the official site
 - FlixRAR finds WinRAR once it is installed, without a restart
 

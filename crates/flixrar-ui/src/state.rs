@@ -166,7 +166,6 @@ pub enum Msg {
     Peeked(u32, Peek),
     Picture(u32, Option<String>, Result<(String, (i32, i32)), FlixRarError>),
     Mailed(PathBuf, Result<(), String>),
-    Closes(u32),
     Look,
     Update(Result<updater::UpdateInfo, String>),
     Downloaded(u64),
@@ -216,7 +215,6 @@ pub struct Quick {
     pub name: String,
     pub place: String,
     pub outcome: Option<Result<String, String>>,
-    pub closes_in: Option<u32>,
     mailing: bool,
 }
 
@@ -274,7 +272,8 @@ pub struct State {
     /// Files from outside are held over the window.
     pub over: bool,
     dialog_open: bool,
-    pub auto_close: bool,
+    /// The small window stays when the work is done, to say so.
+    pub done_window: bool,
     pub rar_path: String,
     pub menu_on: bool,
     pub menu_error: String,
@@ -473,7 +472,7 @@ impl State {
         match &mut self.quick {
             Some(q) => {
                 q.outcome = Some(if bad { Err(text) } else { Ok(text) });
-                !bad && self.auto_close
+                !bad && !self.done_window
             }
             None => {
                 self.say(text, bad);
@@ -570,7 +569,7 @@ impl App {
                 viewer: None,
                 over: false,
                 dialog_open: false,
-                auto_close: settings::get("quick_auto_close").and_then(|v| v.as_bool()).unwrap_or(true),
+                done_window: settings::get("done_window").and_then(|v| v.as_bool()).unwrap_or(false),
                 rar_path: rar.or_else(|| work::find_rar().map(|p| p.display().to_string())).unwrap_or_default(),
                 menu_on: context_menu::status().enabled,
                 menu_error: String::new(),
@@ -591,7 +590,7 @@ impl App {
             title: RefCell::default(),
         });
         let small = |name: &Path, place: &Path| {
-            app.st.borrow_mut().quick = Some(Quick { name: file_name(name), place: place.display().to_string(), outcome: None, closes_in: None, mailing: false });
+            app.st.borrow_mut().quick = Some(Quick { name: file_name(name), place: place.display().to_string(), outcome: None, mailing: false });
         };
         match launch {
             Launch::Extract { archive, target } => {
@@ -1913,7 +1912,7 @@ impl App {
             }
             Msg::Finished(outcome) => {
                 if self.finished(outcome) {
-                    self.close_soon();
+                    host::close();
                 }
                 self.reload();
             }
@@ -1954,17 +1953,8 @@ impl App {
                     email::reveal(&file);
                     let said = s.t("The archive is ready. Attach it to your email.");
                     s.done(said, false);
-                } else if s.quick.is_some() && s.auto_close {
-                    drop(s);
-                    self.close_soon();
-                }
-            }
-            Msg::Closes(left) => {
-                if left == 0 {
+                } else if s.quick.is_some() && !s.done_window {
                     host::close();
-                }
-                if let Some(q) = &mut self.st.borrow_mut().quick {
-                    q.closes_in = Some(left);
                 }
             }
             Msg::Update(result) => {
@@ -2123,7 +2113,10 @@ impl App {
                 if s.listing.as_ref().is_some_and(|l| l.archive_path == path) {
                     s.know(password);
                 }
-                Ok(trf_os(s.lang, "Integrity OK: {} files verified ({})", &[&files.to_string(), &size(bytes)]))
+                // The answer is what was asked for, so it stays.
+                let said = trf_os(s.lang, "Integrity OK: {} files verified ({})", &[&files.to_string(), &size(bytes)]);
+                s.done(said, false);
+                return false;
             }
             Outcome::Opened(_, password, Ok(path)) => {
                 s.job = None;
@@ -2160,17 +2153,6 @@ impl App {
             Ok(said) => s.done(said, false),
             Err(said) => s.done(said, true),
         }
-    }
-
-    /// The small window closes by itself, after a moment to read it.
-    fn close_soon(&self) {
-        let inbox = self.inbox.clone();
-        std::thread::spawn(move || {
-            for left in (0..=3).rev() {
-                send(&inbox, Msg::Closes(left));
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        });
     }
 }
 

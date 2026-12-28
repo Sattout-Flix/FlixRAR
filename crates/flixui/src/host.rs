@@ -22,6 +22,14 @@ pub const LEAST: (u32, u32) = (860, 560);
 /// The size a small window has and keeps (0 when the window is one that is sized).
 static SMALL: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
 
+static WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The window about to be opened waits a moment to be seen: work that is done by then ends
+/// without a flash of it.
+pub fn open_late() {
+    WAITS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The window about to be opened is a small one of this size, which no one sizes.
 pub fn open_small(w: u32, h: u32) {
     SMALL[0].store(w, std::sync::atomic::Ordering::Relaxed);
@@ -237,6 +245,8 @@ fn later(paint: bool, size: bool, wake: bool) {
 }
 
 const TICK: usize = 1;
+/// The window that waited is shown.
+const APPEAR: usize = 90;
 /// While something moves: as often as the screen shows a picture, about.
 const FRAME: usize = 2;
 /// A while after the last paint: what was kept to paint faster goes.
@@ -432,7 +442,11 @@ pub fn run(title: &str, page: Page) {
         // Frames in time with the screen: a timer to wait on with the messages.
         let timer = windows_sys::Win32::System::Threading::CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), windows_sys::Win32::System::Threading::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, windows_sys::Win32::System::Threading::TIMER_ALL_ACCESS);
         FRAMES.set(timer);
-        ShowWindow(window, SW_SHOW);
+        if WAITS.load(std::sync::atomic::Ordering::Relaxed) {
+            SetTimer(window, APPEAR, 400, None);
+        } else {
+            ShowWindow(window, SW_SHOW);
+        }
         with(window, &held, |host| host.keep_moving(window));
         // From here only the window holds it: it goes with it.
         drop(held);
@@ -916,6 +930,12 @@ unsafe fn handle(window: HWND, held: &Held, message: u32, w: WPARAM, l: LPARAM) 
             if done.is_none() {
                 later(false, false, true);
             }
+            Some(0)
+        }
+        WM_TIMER if w == APPEAR => {
+            KillTimer(window, APPEAR);
+            ShowWindow(window, SW_SHOW);
+            SetForegroundWindow(window);
             Some(0)
         }
         WM_TIMER if w == REST => {

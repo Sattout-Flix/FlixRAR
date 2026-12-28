@@ -274,9 +274,11 @@ pub fn change_rar(rar: &Path, archive: &Path, changes: &Changes, password: Optio
         let copy = staging.join(archive.file_name().unwrap_or_default());
         std::fs::copy(archive, &copy)?;
         let back = |p: &str| p.replace('/', "\\");
+        // Not "-p-" without a password: Rar.exe would lock what is added with "-" as the password.
+        let lock = password.filter(|p| !p.is_empty()).map(|p| std::ffi::OsString::from(format!("-p{p}")));
         let go = |command: &str, more: &[String], names: &[String]| {
             let mut args: Vec<std::ffi::OsString> = vec![command.into(), "-y".into()];
-            args.push(format!("-p{}", password.filter(|p| !p.is_empty()).unwrap_or("-")).into());
+            args.extend(lock.clone());
             args.extend(more.iter().map(Into::into));
             args.extend(["--".into(), copy.clone().into_os_string()]);
             args.push(names_file(&staging, names.iter().cloned())?);
@@ -299,7 +301,9 @@ pub fn change_rar(rar: &Path, archive: &Path, changes: &Changes, password: Optio
             return Err(FlixRarError::InvalidInput("the archive would be empty".to_owned()));
         }
         if has_recovery(rar, archive, password) {
-            let args = ["rr3p".into(), "-y".into(), format!("-p{}", password.filter(|p| !p.is_empty()).unwrap_or("-")).into(), "--".into(), copy.clone().into_os_string()];
+            let mut args: Vec<std::ffi::OsString> = vec!["rr3p".into(), "-y".into()];
+            args.extend(lock.clone());
+            args.extend(["--".into(), copy.clone().into_os_string()]);
             run_rar(rar, &args, cancel, &told)?;
         }
         cancel.check()?;
@@ -437,7 +441,11 @@ mod tests {
         assert_eq!(summary.volume_count, 1);
         assert_eq!(files(&output), ["-b @c.txt", "صور/ا.txt"]);
 
-        let go = |changes: Changes| change_rar(&rar, &output, &changes, None, &none, |_| {}).unwrap();
+        let go = |changes: Changes| {
+            change_rar(&rar, &output, &changes, None, &none, |_| {}).unwrap();
+            assert!(!flixrar_core::list_archive(&output, None).unwrap().has_encrypted_entries);
+            flixrar_core::test_archive(&output, None, &flixrar_core::ProgressTracker::noop(""), &none).unwrap();
+        };
         go(Changes { rename: Some(("صور/ا.txt".into(), "صور/ب.txt".into())), ..Changes::default() });
         std::fs::write(dir.join("new.txt"), "three").unwrap();
         go(Changes { add: vec![dir.join("new.txt")], into: "صور".into(), ..Changes::default() });

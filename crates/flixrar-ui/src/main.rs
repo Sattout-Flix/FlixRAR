@@ -72,6 +72,7 @@ fn open(args: &[std::ffi::OsString], lang: Language) {
     let quick = launch.quick();
     if quick {
         host::open_small(SMALL.0, SMALL.1);
+        host::open_late();
     }
     let app = state::App::start(launch, lang);
     let dirty = app.dirty.clone();
