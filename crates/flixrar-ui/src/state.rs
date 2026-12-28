@@ -296,6 +296,10 @@ pub fn l(lang: Language, en: &'static str, ar: &'static str) -> &'static str {
 }
 
 impl State {
+    pub fn has_rar(&self) -> bool {
+        Path::new(self.rar_path.trim()).is_file()
+    }
+
     pub fn dark(&self) -> bool {
         match self.theme {
             Theme::Dark => true,
@@ -1644,6 +1648,16 @@ impl App {
             s.files_error = result.err().unwrap_or_default();
         });
         self.look_at_files();
+    }
+
+    /// Finds WinRAR when it has been installed since.
+    pub fn look_for_rar(&self) {
+        if self.st.borrow().has_rar() {
+            return;
+        }
+        if let Some(rar) = work::find_rar() {
+            self.act(|s| s.rar_path = rar.display().to_string());
+        }
     }
 
     /// Asks Windows what opens the archives now.

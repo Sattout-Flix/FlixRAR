@@ -87,8 +87,12 @@ fn open(args: &[std::ffi::OsString], lang: Language) {
             sized: Rc::new(|_, _| {}),
             dirty,
             animate: Rc::new(|_, _, _| false),
-            // The user may come back from the page of Windows that picks programs.
-            focused: Rc::new(move || back.look_at_files()),
+            // The user may come back from the page of Windows that picks programs, or from
+            // installing WinRAR.
+            focused: Rc::new(move || {
+                back.look_at_files();
+                back.look_for_rar();
+            }),
             key: Rc::new(move |code, ctrl| key.key(code, ctrl)),
         },
     );

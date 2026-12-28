@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+### العربية
+- زر «تنزيل WinRAR» عند إنشاء ملف RAR إن لم يكن مثبّتًا، ويفتح موقعه الرسمي
+- بعد تثبيت WinRAR يجده FlixRAR وحده دون إعادة تشغيل
+
+### English
+- A 'Download WinRAR' button when you make a RAR file without having it; it opens the official site
+- FlixRAR finds WinRAR once it is installed, without a restart
+
 ## 1.0.0
 
 ### العربية

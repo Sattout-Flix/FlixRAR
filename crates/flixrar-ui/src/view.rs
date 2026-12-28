@@ -786,7 +786,7 @@ fn new_card(app: &Rc<App>, s: &State, new: &New) -> El {
     let a = app.clone();
     let custom = (new.split == "custom").then(|| part(l(s, "Part size", "حجم الجزء"), field("field", "text", &new.custom, "50M").on_edit(move |v| put(&a, |new| new.custom = v.to_owned()))));
 
-    let no_rar = new.format == ArchiveFormat::Rar && s.rar_path.trim().is_empty();
+    let no_rar = new.format == ArchiveFormat::Rar && !s.has_rar();
     let ready = !new.inputs.is_empty() && new.volume().is_ok() && !no_rar;
     let note = if no_rar {
         Some(s.t("Creating .rar requires WinRAR's external Rar.exe."))
@@ -825,7 +825,13 @@ fn new_card(app: &Rc<App>, s: &State, new: &New) -> El {
         .child(part(l(s, "Password (optional)", "كلمة المرور (اختيارية)"), secret))
         .child(ticks)
         .child_if(note.map(|t| words("p", "bad", t)))
-        .child(div("actions").child(make).child(close(app, s.t("Cancel"))))
+        .child(
+            div("actions")
+                .child(make)
+                // WinRAR may not be handed out with another program, so its own page is opened.
+                .child_if(no_rar.then(|| link(app, l(s, "Download WinRAR", "تنزيل WinRAR"), "https://www.win-rar.com/download.html".into())))
+                .child(close(app, s.t("Cancel"))),
+        )
 }
 
 fn select(now: String, all: impl Iterator<Item = (String, String, bool)>) -> El {

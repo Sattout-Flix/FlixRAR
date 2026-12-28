@@ -56,7 +56,7 @@ pub fn already_there(listing: &ArchiveListing, opts: &ExtractOptions) -> Option<
 
 /// WinRAR's Rar.exe, where its setup puts it.
 pub fn find_rar() -> Option<PathBuf> {
-    [r"C:\Program Files\WinRAR\Rar.exe", r"C:\Program Files (x86)\WinRAR\Rar.exe"].iter().map(PathBuf::from).find(|p| p.is_file())
+    ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(|d| PathBuf::from(d).join(r"WinRAR\Rar.exe")).find(|p| p.is_file())
 }
 
 /// What Rar.exe alone can put in an archive.
