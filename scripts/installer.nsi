@@ -77,6 +77,13 @@ Section "!${APP_NAME}" SecCore
   SectionIn RO
   nsExec::ExecToLog 'taskkill /F /IM "${APP_EXE}"'
 
+  ; An update brings back no shortcut that was taken away.
+  StrCpy $R9 "1"
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+  ${AndIfNot} ${FileExists} "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+    StrCpy $R9 "0"
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   File "..\target\release\flixrar-desktop.exe"
   File "..\target\release\flixrar.exe"
@@ -88,7 +95,9 @@ Section "!${APP_NAME}" SecCore
   File "..\NOTICE.md"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  ${If} $R9 == "1"
+    CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  ${EndIf}
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"

@@ -214,6 +214,69 @@ impl Drop for RarHandle {
     }
 }
 
+/// UnRAR's RAROpenArchiveDataEx as its header lays it out: without gaps. The one of unrar_sys has
+/// a gap before the room for the comment, which would be read from the wrong place.
+#[repr(C, packed)]
+struct OpenData {
+    name: *const std::ffi::c_char,
+    name_w: *const Wide,
+    mode: u32,
+    result: u32,
+    comment: *mut std::ffi::c_char,
+    comment_room: u32,
+    comment_len: u32,
+    comment_state: u32,
+    flags: u32,
+    callback: usize,
+    user_data: isize,
+    op_flags: u32,
+    comment_w: *mut Wide,
+    reserved: [u32; 25],
+}
+
+const _: () = assert!(std::mem::offset_of!(OpenData, op_flags) == std::mem::offset_of!(sys::OpenArchiveDataEx, op_flags));
+
+/// The comment and the marks in the main header.
+pub fn details(archive_path: &Path) -> Result<crate::ArchiveDetails, FlixRarError> {
+    let (_, effective_path, tmp) = prepare_rar_source(archive_path)?;
+    let _cleanup = TempCleanup(tmp);
+    let mut comment: Vec<Wide> = vec![0; 256 * 1024];
+    #[cfg(windows)]
+    let wide: Vec<u16> = effective_path.as_os_str().encode_wide().chain([0]).collect();
+    #[cfg(not(windows))]
+    let c_path = CString::new(effective_path.to_string_lossy().as_bytes())
+        .map_err(|_| FlixRarError::InvalidInput("archive path has a null byte".to_owned()))?;
+    // SAFETY: all zero is what UnRAR takes for "not set". The path and the room for the comment
+    // outlive the call, and the size of that room is told.
+    let (raw, open) = unsafe {
+        let mut open: OpenData = std::mem::zeroed();
+        open.mode = sys::RAR_OM_LIST as _;
+        #[cfg(windows)]
+        {
+            open.name_w = wide.as_ptr();
+        }
+        #[cfg(not(windows))]
+        {
+            open.name = c_path.as_ptr();
+        }
+        open.comment_w = comment.as_mut_ptr();
+        open.comment_room = comment.len() as _;
+        (sys::RAROpenArchiveEx((&raw mut open).cast()), open)
+    };
+    let (result, flags) = ({ open.result }, { open.flags });
+    // Also what could not be read is closed.
+    let _handle = (!raw.is_null()).then(|| RarHandle(raw));
+    if raw.is_null() || result != sys::ERAR_SUCCESS as u32 {
+        return Err(map_code(result as c_int));
+    }
+    Ok(crate::ArchiveDetails {
+        comment: wide_text(&comment).replace("\r\n", "\n"),
+        solid: flags & 0x08 != 0,
+        recovery: flags & 0x40 != 0,
+        locked: flags & 0x04 != 0,
+    })
+}
+
 /// Opens the archive and calls `on_entry` for each header, in archive order.
 fn walk_rar_archive(
     mode: u32,

@@ -49,13 +49,7 @@ pub fn create_zst(
 ) -> Result<OperationSummary, FlixRarError> {
     cancel.check()?;
 
-    let worker_count = if threads == 0 {
-        std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4)
-    } else {
-        threads as u32
-    };
+    let worker_count = if threads == 0 { crate::threads() } else { threads } as u32;
 
     let use_tar = format == ArchiveFormat::TarZst || inputs.len() > 1 || inputs[0].is_dir();
 

@@ -19,6 +19,13 @@ pub enum ArchiveFormat {
     Bz2,
     TarBz2,
     Cab,
+    Lz,
+    TarLz,
+    Z,
+    TarZ,
+    Lzh,
+    Arj,
+    Uue,
 }
 
 impl ArchiveFormat {
@@ -39,6 +46,13 @@ impl ArchiveFormat {
             Self::Bz2 => "BZ2",
             Self::TarBz2 => "TAR.BZ2",
             Self::Cab => "CAB",
+            Self::Lz => "LZ",
+            Self::TarLz => "TAR.LZ",
+            Self::Z => "Z",
+            Self::TarZ => "TAR.Z",
+            Self::Lzh => "LZH",
+            Self::Arj => "ARJ",
+            Self::Uue => "UUE",
         }
     }
 
@@ -59,6 +73,13 @@ impl ArchiveFormat {
             Self::Bz2 => "bz2",
             Self::TarBz2 => "tar.bz2",
             Self::Cab => "cab",
+            Self::Lz => "lz",
+            Self::TarLz => "tar.lz",
+            Self::Z => "z",
+            Self::TarZ => "tar.z",
+            Self::Lzh => "lzh",
+            Self::Arj => "arj",
+            Self::Uue => "uue",
         }
     }
 

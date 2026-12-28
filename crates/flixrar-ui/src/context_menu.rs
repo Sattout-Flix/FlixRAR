@@ -29,6 +29,13 @@ pub fn status() -> ContextMenuStatus {
     }
 }
 
+/// Tells the menu which lines it has and how it looks, as the settings say.
+pub fn set_look() -> Result<(), String> {
+    let p = crate::settings::Prefs::load();
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    shell_registration::set_look(&hkcu, &p.menu_off.join(","), p.menu_flat, p.menu_icons).map_err(|e| format!("registry write error: {e}"))
+}
+
 /// Turns the Explorer menus on or off and stores the language they use.
 pub fn set_enabled(
     enable: bool,
@@ -48,6 +55,7 @@ pub fn set_enabled(
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("unable to resolve current executable: {e}"))?;
     shell_registration::register(&hkcu, &exe_path, lang.code())?;
+    set_look()?;
 
     Ok(status())
 }

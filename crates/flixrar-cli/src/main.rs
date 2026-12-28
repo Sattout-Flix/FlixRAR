@@ -133,7 +133,7 @@ enum Commands {
         #[arg(short = 'v', long = "split", value_name = "SIZE")]
         split: Option<String>,
     },
-    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .tar.xz, .tar.bz2, .gz, .xz, .bz2, .zst, .iso, .cab, or multi-volume .001 / .part1.rar)
+    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .tar.xz, .tar.bz2, .gz, .xz, .bz2, .zst, .lz, .z, .lzh, .arj, .uue, .iso, .cab, or multi-volume .001 / .part1.rar)
     Extract {
         archive: PathBuf,
         /// Extract directly beside the archive

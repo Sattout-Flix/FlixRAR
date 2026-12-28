@@ -1,5 +1,7 @@
 pub mod cab_fmt;
 pub mod iso_fmt;
+mod lzw;
+pub mod old_fmt;
 pub mod rar_fmt;
 pub mod sevenz_fmt;
 pub mod tar_fmt;
@@ -238,15 +240,33 @@ pub fn build_listing_from_volumes(
     })
 }
 
-/// Check if an entry path matches any selected entry or folder prefix.
+/// Stands before a file type among the chosen paths: files of that type are left out.
+/// No path has it, as Windows forbids it in names.
+const LEFT_OUT: char = '\0';
+
+/// To be added to the chosen paths, so that files of this type ("exe") are not extracted.
+pub fn leave_out(extension: &str) -> String {
+    format!("{LEFT_OUT}{extension}")
+}
+
+/// Check if an entry path matches any selected entry or folder prefix, and is of no type that
+/// is left out.
 pub fn matches_selection(entry_path: &str, selected: &[String]) -> bool {
-    if selected.is_empty() {
-        return true;
+    let (mut any, mut hit) = (false, false);
+    for sel in selected {
+        if let Some(extension) = sel.strip_prefix(LEFT_OUT) {
+            // Windows drops dots and spaces at the end: "a.exe." becomes a program, too.
+            let name = entry_path.trim_end_matches(['.', ' ']);
+            if name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(extension)) {
+                return false;
+            }
+        } else {
+            any = true;
+            let sel = sel.trim_end_matches('/');
+            hit = hit || entry_path.strip_prefix(sel).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        }
     }
-    selected.iter().any(|sel| {
-        let sel_trim = sel.trim_end_matches('/');
-        entry_path == sel_trim || entry_path.starts_with(&format!("{sel_trim}/"))
-    })
+    hit || !any
 }
 
 pub fn format_unix_timestamp(secs: u64) -> Option<String> {

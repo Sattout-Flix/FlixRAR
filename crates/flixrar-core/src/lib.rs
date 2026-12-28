@@ -1,5 +1,6 @@
 pub mod change;
 pub mod detect;
+pub mod details;
 pub mod formats;
 pub mod model;
 pub mod naming;
@@ -15,6 +16,7 @@ mod zone_mark;
 use thiserror::Error;
 
 pub use change::{Changes, can_change, change_archive, convert_archive};
+pub use details::{ArchiveDetails, archive_details, text_of};
 pub use detect::{archive_folder_stem, detect_by_extension, detect_format};
 pub use naming::new_archive_stem;
 pub use model::{
@@ -35,6 +37,21 @@ pub use volume::{
     format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,
     strip_volume_suffix,
 };
+
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many threads work at once from now on, where the caller names no number; 0 for as many as
+/// the computer runs.
+pub fn limit_threads(most: usize) {
+    THREADS.store(most, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn threads() -> usize {
+    match THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        most => most,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum FlixRarError {

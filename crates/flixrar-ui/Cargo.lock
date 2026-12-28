@@ -130,6 +130,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.12",
+]
+
+[[package]]
 name = "byteorder-lite"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -363,6 +383,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "deflate64"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
+
+[[package]]
+name = "delharc"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfdcd2bee8dc367afd9064f3b0849156a4c29fc70d98370dae62773594d04dd"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "chrono",
+ "memchr",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -515,13 +553,14 @@ dependencies = [
 
 [[package]]
 name = "flixrar-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64",
  "bzip2",
  "chardetng",
  "chrono",
  "crc32fast",
+ "delharc",
  "encoding_rs",
  "flate2",
  "lzma-rust2 0.26.1",
@@ -542,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "flixrar-ui"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ar-reshaper",
  "base64",
@@ -2340,6 +2379,7 @@ dependencies = [
  "bzip2",
  "constant_time_eq",
  "crc32fast",
+ "deflate64",
  "flate2",
  "getrandom 0.4.4",
  "hmac",
@@ -2349,6 +2389,7 @@ dependencies = [
  "memchr",
  "nix",
  "pbkdf2",
+ "ppmd-rust",
  "sha1",
  "time",
  "typed-path",

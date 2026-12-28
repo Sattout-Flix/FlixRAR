@@ -62,7 +62,7 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 
 fn reg_string(value: &str) -> Option<String> {
     let name = wide(value.as_ref());
-    let mut buf = [0u16; 32];
+    let mut buf = [0u16; 256];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: the buffers are valid and `size` is the length of `buf` in bytes.
     let status = unsafe {
@@ -88,6 +88,15 @@ fn language() -> Language {
         .unwrap_or_else(Language::detect)
 }
 
+/// Whether the lines are in a menu of their own, called FlixRAR. The Windows 11 menu always has it.
+fn flat() -> bool {
+    reg_string("MenuFlat").as_deref() == Some("1")
+}
+
+fn icons() -> bool {
+    reg_string("MenuIcons").as_deref() != Some("0")
+}
+
 /// The DLL's own folder holds the program.
 fn executable() -> Option<PathBuf> {
     let mut module = HMODULE::default();
@@ -106,8 +115,9 @@ fn executable() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-const ARCHIVE_EXTS: [&str; 18] = [
-    "zip", "rar", "7z", "tar", "gz", "tgz", "zst", "xz", "txz", "bz2", "tbz2", "tbz", "cab", "iso", "001", "r00", "z01", "tzst",
+const ARCHIVE_EXTS: [&str; 29] = [
+    "zip", "rar", "7z", "zipx", "tar", "gz", "tgz", "zst", "tzst", "xz", "txz", "bz2", "tbz2", "tbz", "lz", "tlz", "z", "taz", "lzh", "lha", "arj", "cab",
+    "uue", "uu", "jar", "iso", "001", "r00", "z01",
 ];
 
 fn is_archive(path: &Path) -> bool {
@@ -131,6 +141,8 @@ pub fn menu_items(lang: Language, paths: &[PathBuf], drag: bool) -> Vec<Item> {
     if paths.is_empty() {
         return items;
     }
+    // The user can turn lines off; the test is off until it is turned on.
+    let off = reg_string("MenuOff").unwrap_or_else(|| "test".to_owned());
     let item = |verb, label: String| Item { verb, label };
     if paths.iter().all(|p| is_archive(p)) {
         if !drag && paths.len() == 1 {
@@ -145,6 +157,9 @@ pub fn menu_items(lang: Language, paths: &[PathBuf], drag: bool) -> Vec<Item> {
             tr_os(lang, "Extract to Folder").to_owned()
         };
         items.push(item("extract-folder", folder));
+        if !drag {
+            items.push(item("test", tr_os(lang, "Test Archive").to_owned()));
+        }
     }
     let name = format!("{}.zip", flixrar_core::new_archive_stem(paths));
     items.push(item("add", tr_os(lang, "Add to archive...").to_owned()));
@@ -153,6 +168,7 @@ pub fn menu_items(lang: Language, paths: &[PathBuf], drag: bool) -> Vec<Item> {
         items.push(item("email-quick", trf_os(lang, "Compress to \"{}\" and email", &[&name])));
         items.push(item("email-add", tr_os(lang, "Compress and email...").to_owned()));
     }
+    items.retain(|i| !off.split(',').any(|verb| verb == i.verb));
     items
 }
 
@@ -179,6 +195,54 @@ fn start(verb: &str, paths: &[PathBuf], dest: Option<&Path>) -> Result<()> {
 }
 
 // ------------------------------------------------------------------ classic menu
+
+/// Puts the lines in Explorer's menu, `flat` among its own, else in a menu called FlixRAR.
+fn insert(menu: HMENU, index: u32, first: u32, items: &[Item], bitmap: HBITMAP, flat: bool) -> HRESULT {
+    let count = items.len();
+    if flat {
+        for (i, item) in items.iter().enumerate() {
+            let mut label = wide(item.label.replace('&', "&&").as_ref());
+            let info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_ID | MIIM_STRING | MIIM_BITMAP,
+                wID: first + i as u32,
+                dwTypeData: PWSTR(label.as_mut_ptr()),
+                hbmpItem: bitmap,
+                ..Default::default()
+            };
+            // SAFETY: the text ends in zero and outlives the call; Windows copies it.
+            if unsafe { InsertMenuItemW(menu, index + i as u32, true, &info) }.is_err() {
+                return E_FAIL;
+            }
+        }
+        return HRESULT(count as i32);
+    }
+    // SAFETY: the strings end in zero and outlive the calls; Windows copies them.
+    unsafe {
+        let Ok(sub) = CreatePopupMenu() else { return E_FAIL };
+        for (i, item) in items.iter().enumerate() {
+            let label = wide(item.label.replace('&', "&&").as_ref());
+            if AppendMenuW(sub, MF_STRING, (first + i as u32) as usize, PCWSTR(label.as_ptr())).is_err() {
+                return E_FAIL;
+            }
+        }
+        let mut title = wide("FlixRAR".as_ref());
+        let info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
+            hSubMenu: sub,
+            dwTypeData: PWSTR(title.as_mut_ptr()),
+            hbmpItem: bitmap,
+            ..Default::default()
+        };
+        if InsertMenuItemW(menu, index, true, &info).is_err() {
+            let _ = DestroyMenu(sub);
+            return E_FAIL;
+        }
+    }
+    // The success code tells Explorer how many command ids were used.
+    HRESULT(count as i32)
+}
 
 /// The small program icon as a bitmap with transparency, for a menu line.
 fn menu_bitmap() -> Option<HBITMAP> {
@@ -303,34 +367,11 @@ impl IContextMenu_Impl for Classic_Impl {
         if count == 0 || first + count > last {
             return S_OK;
         }
-        // SAFETY: the strings end in zero and outlive the calls; Windows copies them.
-        unsafe {
-            let Ok(sub) = CreatePopupMenu() else { return E_FAIL };
-            for (i, item) in selection.items.iter().enumerate() {
-                let label = wide(item.label.replace('&', "&&").as_ref());
-                if AppendMenuW(sub, MF_STRING, (first + i as u32) as usize, PCWSTR(label.as_ptr())).is_err() {
-                    return E_FAIL;
-                }
-            }
-            if selection.bitmap.is_none() {
-                selection.bitmap = menu_bitmap().map(|b| b.0 as usize);
-            }
-            let mut title = wide("FlixRAR".as_ref());
-            let info = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
-                hSubMenu: sub,
-                dwTypeData: PWSTR(title.as_mut_ptr()),
-                hbmpItem: HBITMAP(selection.bitmap.unwrap_or(0) as *mut c_void),
-                ..Default::default()
-            };
-            if InsertMenuItemW(menu, index, true, &info).is_err() {
-                let _ = DestroyMenu(sub);
-                return E_FAIL;
-            }
+        if selection.bitmap.is_none() && icons() {
+            selection.bitmap = menu_bitmap().map(|b| b.0 as usize);
         }
-        // The success code tells Explorer how many command ids were used.
-        HRESULT(count as i32)
+        let bitmap = HBITMAP(selection.bitmap.unwrap_or(0) as *mut c_void);
+        insert(menu, index, first, &selection.items, bitmap, flat())
     }
 
     fn InvokeCommand(&self, info: *const CMINVOKECOMMANDINFO) -> Result<()> {
@@ -402,7 +443,7 @@ impl Modern {
 }
 
 /// The most lines `menu_items` can return.
-const MAX_LINES: usize = 8;
+const MAX_LINES: usize = 9;
 
 impl IExplorerCommand_Impl for Modern_Impl {
     fn GetTitle(&self, array: Ref<IShellItemArray>) -> Result<PWSTR> {
@@ -412,6 +453,9 @@ impl IExplorerCommand_Impl for Modern_Impl {
         }
     }
     fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        if !icons() {
+            return Err(E_NOTIMPL.into());
+        }
         com_string(&format!("{},0", executable().ok_or(E_FAIL)?.display()))
     }
     fn GetToolTip(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
@@ -575,8 +619,30 @@ mod tests {
     #[test]
     fn an_archive_also_has_extract_lines() {
         let lines = labels(&[r"C:\x\photos.rar"], false);
-        assert_eq!(lines.len(), MAX_LINES);
+        // The test is off at first.
+        assert_eq!(lines.len(), MAX_LINES - 1);
         assert!(lines.contains(&"Extract to \"photos\\\"".to_owned()));
+    }
+
+    #[test]
+    fn the_lines_stand_alone_or_in_a_menu_of_their_own() {
+        let items = menu_items(Language::En, &[PathBuf::from(r"C:\x\a & b.rar")], false);
+        // SAFETY: the menus are made here and taken away at the end, the inner one with the outer.
+        unsafe {
+            let own = CreatePopupMenu().unwrap();
+            assert_eq!(insert(own, 0, 100, &items, HBITMAP::default(), true).0, items.len() as i32);
+            assert_eq!(GetMenuItemCount(Some(own)), items.len() as i32);
+            assert_eq!(GetMenuItemID(own, 2), 102);
+            let mut text = [0u16; 80];
+            let len = GetMenuStringW(own, 3, Some(&mut text), MF_BYPOSITION);
+            assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "Extract to \"a && b\\\"");
+            let grouped = CreatePopupMenu().unwrap();
+            assert_eq!(insert(grouped, 0, 100, &items, HBITMAP::default(), false).0, items.len() as i32);
+            assert_eq!(GetMenuItemCount(Some(grouped)), 1);
+            assert_eq!(GetMenuItemCount(Some(GetSubMenu(grouped, 0))), items.len() as i32);
+            DestroyMenu(own).unwrap();
+            DestroyMenu(grouped).unwrap();
+        }
     }
 
     /// Builds the menu through COM, as Explorer does.

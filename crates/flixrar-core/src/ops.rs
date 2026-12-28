@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::detect::{archive_folder_stem, detect_format};
-use crate::formats::{cab_fmt, iso_fmt, rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
+use crate::formats::{cab_fmt, iso_fmt, old_fmt, rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     NameEncoding, OperationSummary, PreviewContent, TestSummary,
@@ -35,6 +35,10 @@ pub fn list_archive_with(
         | ArchiveFormat::TarZst
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2
+        | ArchiveFormat::TarLz
+        | ArchiveFormat::TarZ
+        | ArchiveFormat::Lz
+        | ArchiveFormat::Z
         | ArchiveFormat::Gz
         | ArchiveFormat::Xz
         | ArchiveFormat::Bz2 => {
@@ -43,6 +47,7 @@ pub fn list_archive_with(
         ArchiveFormat::Zst => zstd_fmt::list_zst(archive_path),
         ArchiveFormat::Iso => iso_fmt::list_iso(archive_path),
         ArchiveFormat::Cab => cab_fmt::list_cab(archive_path),
+        ArchiveFormat::Lzh | ArchiveFormat::Arj | ArchiveFormat::Uue => old_fmt::list_old(archive_path, format),
     }
 }
 
@@ -183,6 +188,10 @@ pub fn extract_archive(
         | ArchiveFormat::TarZst
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2
+        | ArchiveFormat::TarLz
+        | ArchiveFormat::TarZ
+        | ArchiveFormat::Lz
+        | ArchiveFormat::Z
         | ArchiveFormat::Gz
         | ArchiveFormat::Xz
         | ArchiveFormat::Bz2
@@ -210,6 +219,16 @@ pub fn extract_archive(
         ArchiveFormat::Cab => cab_fmt::extract_cab(
             &opts.archive_path,
             &dest_dir,
+            &opts.selected_entries,
+            opts.overwrite,
+            &mark,
+            tracker,
+            cancel,
+        ),
+        ArchiveFormat::Lzh | ArchiveFormat::Arj | ArchiveFormat::Uue => old_fmt::extract_old(
+            &opts.archive_path,
+            &dest_dir,
+            format,
             &opts.selected_entries,
             opts.overwrite,
             &mark,
@@ -290,7 +309,14 @@ pub fn create_archive(
         | ArchiveFormat::TarXz
         | ArchiveFormat::Bz2
         | ArchiveFormat::TarBz2
-        | ArchiveFormat::Cab => Err(FlixRarError::UnsupportedFormat(format!(
+        | ArchiveFormat::Cab
+        | ArchiveFormat::Lz
+        | ArchiveFormat::TarLz
+        | ArchiveFormat::Z
+        | ArchiveFormat::TarZ
+        | ArchiveFormat::Lzh
+        | ArchiveFormat::Arj
+        | ArchiveFormat::Uue => Err(FlixRarError::UnsupportedFormat(format!(
             "creating {} archives is not supported",
             opts.format.label()
         ))),
@@ -453,6 +479,10 @@ pub fn test_archive(
         | ArchiveFormat::TarZst
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2
+        | ArchiveFormat::TarLz
+        | ArchiveFormat::TarZ
+        | ArchiveFormat::Lz
+        | ArchiveFormat::Z
         | ArchiveFormat::Gz
         | ArchiveFormat::Xz
         | ArchiveFormat::Bz2
@@ -461,6 +491,7 @@ pub fn test_archive(
         }
         ArchiveFormat::Iso => iso_fmt::test_iso(archive_path, tracker, cancel),
         ArchiveFormat::Cab => cab_fmt::test_cab(archive_path, tracker, cancel),
+        ArchiveFormat::Lzh | ArchiveFormat::Arj | ArchiveFormat::Uue => old_fmt::test_old(archive_path, format, tracker, cancel),
     };
     cancelled_or(result, cancel)
 }
@@ -492,6 +523,10 @@ pub fn preview_entry_with(
         | ArchiveFormat::TarZst
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2
+        | ArchiveFormat::TarLz
+        | ArchiveFormat::TarZ
+        | ArchiveFormat::Lz
+        | ArchiveFormat::Z
         | ArchiveFormat::Gz
         | ArchiveFormat::Xz
         | ArchiveFormat::Bz2 => {
@@ -500,6 +535,7 @@ pub fn preview_entry_with(
         ArchiveFormat::Zst => zstd_fmt::preview_zst(archive_path, entry_path),
         ArchiveFormat::Iso => iso_fmt::preview_iso(archive_path, entry_path),
         ArchiveFormat::Cab => cab_fmt::preview_cab(archive_path, entry_path),
+        ArchiveFormat::Lzh | ArchiveFormat::Arj | ArchiveFormat::Uue => old_fmt::preview_old(archive_path, format, entry_path),
     }
 }
 

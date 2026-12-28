@@ -5,9 +5,12 @@ use crate::i18n::{tr_os, trf_os, Language};
 use crate::launch::Launch;
 use crate::rows::{self, Row};
 use crate::work::{self, Doubt};
+use crate::settings::Prefs;
+use crate::shortcuts::{self, Where};
+use crate::taskbar;
 use crate::{context_menu, dialogs, drag_out, email, file_types, notes, settings, updater};
 use flixrar_core::{
-    ArchiveFormat, ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions,
+    ArchiveDetails, ArchiveFormat, ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions,
     ExtractTarget, FlixRarError, NameEncoding, OperationSummary, PreviewContent, ProgressEvent,
     ProgressTracker,
 };
@@ -33,6 +36,22 @@ pub enum View {
     Files,
     Settings,
     About,
+}
+
+/// The parts of the settings.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    General,
+    Windows,
+    Extract,
+    Compress,
+}
+
+/// The folder a setting names.
+#[derive(Clone, Copy)]
+pub enum Folder {
+    Extract,
+    Save,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +110,8 @@ pub struct How {
     sure: bool,
     /// Into a folder of its own only when the archive holds more than one thing.
     smart: bool,
+    /// Files of a type that the user does not want extracted.
+    blocked: usize,
 }
 
 pub struct New {
@@ -136,9 +157,12 @@ pub enum Sheet {
     /// Files were let go on an archive that can take them.
     Dropped(Vec<PathBuf>),
     Repair(PathBuf),
+    /// All about the open archive; `sure` once it was asked to be locked.
+    Info { comment: String, sure: bool },
 }
 
 pub enum Outcome {
+    Scanned(PathBuf, Result<work::Scan, FlixRarError>),
     Extracted(Box<ExtractOptions>, How, Result<OperationSummary, FlixRarError>),
     Doubted(Box<ExtractOptions>, How, Doubt),
     Created { result: Result<OperationSummary, FlixRarError>, note: Option<&'static str>, email: bool },
@@ -159,6 +183,10 @@ pub enum Msg {
     Save(Option<PathBuf>),
     CopyTo(Option<PathBuf>),
     Rar(Option<PathBuf>),
+    Folder(Folder, Option<PathBuf>),
+    Comment(Option<Result<String, String>>),
+    Details(PathBuf, ArchiveDetails),
+    Pasted,
     Listed(Ask, Box<Result<ArchiveListing, FlixRarError>>),
     Items { turn: u32, folder: Option<PathBuf>, keep: bool, items: std::io::Result<Vec<Item>> },
     Progress(ProgressEvent),
@@ -187,6 +215,7 @@ pub enum Doing {
     Opening,
     Changing,
     Repairing,
+    Scanning,
 }
 
 pub struct Job {
@@ -274,6 +303,14 @@ pub struct State {
     dialog_open: bool,
     /// The small window stays when the work is done, to say so.
     pub done_window: bool,
+    pub prefs: Prefs,
+    pub tab: Tab,
+    /// On the desktop and in the Start menu.
+    pub shortcuts: [bool; 2],
+    /// What the open archive says of itself.
+    pub details: Option<ArchiveDetails>,
+    /// Counts how often the search was asked for from the keyboard.
+    pub find: u32,
     pub rar_path: String,
     pub menu_on: bool,
     pub menu_error: String,
@@ -343,6 +380,11 @@ impl State {
             other => format!("{} ({})", l(self.lang, "That did not work", "لم تنجح العملية"), isolate(&other.to_string().chars().take(160).collect::<String>())),
         };
         said
+    }
+
+    /// The types that are not extracted, as an extraction is told of them.
+    fn left_out(&self) -> Vec<String> {
+        self.prefs.blocked().iter().map(|e| flixrar_core::formats::leave_out(e)).collect()
     }
 
     fn place(&self) -> Place {
@@ -426,8 +468,13 @@ impl State {
     pub fn can_change(&self) -> bool {
         self.listing.as_ref().is_some_and(|open| {
             let format = open.format;
-            open.volume_count == 1 && !is_temp(&open.archive_path) && (flixrar_core::can_change(format) || format == ArchiveFormat::Rar && !self.rar_path.trim().is_empty())
+            open.volume_count == 1 && !is_temp(&open.archive_path) && !self.details.as_ref().is_some_and(|d| d.locked) && (flixrar_core::can_change(format) || format == ArchiveFormat::Rar && !self.rar_path.trim().is_empty())
         })
+    }
+
+    /// Only these two kinds hold a comment that can be written.
+    pub fn can_comment(&self) -> bool {
+        self.can_change() && self.listing.as_ref().is_some_and(|o| matches!(o.format, ArchiveFormat::Zip | ArchiveFormat::Rar))
     }
 
     /// The only line chosen.
@@ -536,6 +583,8 @@ impl App {
             _ => Theme::Dark,
         };
         let rar = settings::text("rar_exe_path").filter(|p| !p.trim().is_empty());
+        let prefs = Prefs::load();
+        flixrar_core::limit_threads(prefs.threads);
         let app = Rc::new(App {
             st: RefCell::new(State {
                 lang,
@@ -571,6 +620,11 @@ impl App {
                 dialog_open: false,
                 done_window: settings::get("done_window").and_then(|v| v.as_bool()).unwrap_or(false),
                 rar_path: rar.or_else(|| work::find_rar().map(|p| p.display().to_string())).unwrap_or_default(),
+                prefs,
+                tab: Tab::General,
+                shortcuts: [false; 2],
+                details: None,
+                find: 0,
                 menu_on: context_menu::status().enabled,
                 menu_error: String::new(),
                 files_on: file_types::on(),
@@ -595,7 +649,8 @@ impl App {
         match launch {
             Launch::Extract { archive, target } => {
                 small(&archive, &flixrar_core::resolve_extract_destination(&archive, &target));
-                let opts = ExtractOptions { archive_path: archive, target, password: None, selected_entries: Vec::new(), overwrite: false, name_encoding: NameEncoding::Auto };
+                let left_out = app.st.borrow().prefs.blocked().iter().map(|e| flixrar_core::formats::leave_out(e)).collect();
+                let opts = ExtractOptions { archive_path: archive, target, password: None, selected_entries: left_out, overwrite: false, name_encoding: NameEncoding::Auto };
                 app.run_extract(opts, How::default());
                 return app;
             }
@@ -607,7 +662,8 @@ impl App {
             Launch::Create { inputs, output, email, delete, volume } => {
                 small(&output, output.parent().unwrap_or(Path::new("")));
                 let format = flixrar_core::detect_by_extension(&output).unwrap_or(ArchiveFormat::Zip);
-                app.create(CreateOptions { inputs, output_path: output, format, level: CompressionLevel::Normal, password: None, threads: 0, volume_size: volume }, work::Extra::default(), email, delete);
+                let (level, threads) = (app.st.borrow().prefs.level, app.st.borrow().prefs.threads);
+                app.create(CreateOptions { inputs, output_path: output, format, level, password: None, threads, volume_size: volume }, work::Extra::default(), email, delete);
                 return app;
             }
             Launch::Add { inputs, dest, email } => {
@@ -617,7 +673,8 @@ impl App {
             Launch::Window(Some(path)) if path.is_dir() => app.go(Place::Folder(path), false),
             Launch::Window(open) => {
                 // Behind the archive, and what is shown when it cannot be opened.
-                app.go(open.as_deref().and_then(Path::parent).map_or(Place::Computer, |p| Place::Folder(p.into())), false);
+                let last = Some(settings::text("folder").unwrap_or_default()).filter(|_| app.st.borrow().prefs.last_folder).map(PathBuf::from).filter(|p| p.is_dir());
+                app.go(open.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(last).map_or(Place::Computer, Place::Folder), false);
                 if let Some(path) = open {
                     app.list(path, false);
                 }
@@ -908,6 +965,59 @@ impl App {
         self.held.set(None);
     }
 
+    /// Ctrl+C: the chosen files, for another folder or program.
+    pub fn copy(self: &Rc<Self>) {
+        let first = {
+            let s = self.st.borrow();
+            if s.listing.is_none() {
+                let files: Vec<PathBuf> = s.items.iter().filter(|i| i.kind != Kind::Drive && s.picked.contains(i.path.to_string_lossy().as_ref())).map(|i| i.path.clone()).collect();
+                drop(s);
+                if !files.is_empty() {
+                    self.to_clipboard(&files);
+                }
+                return;
+            }
+            s.picked.iter().next().cloned()
+        };
+        if let Some(first) = first {
+            self.drag(&first);
+        }
+    }
+
+    /// Ctrl+V: into the open archive, or into the folder shown.
+    pub fn paste(&self) {
+        let files = drag_out::pasted_files();
+        if files.is_empty() || self.st.borrow().job.is_some() {
+            return;
+        }
+        let (open, can, folder, lang) = {
+            let s = self.st.borrow();
+            (s.listing.is_some(), s.can_change(), s.folder.clone(), s.lang)
+        };
+        if open && can {
+            return self.add_to_open(files);
+        }
+        let Some(dir) = folder.filter(|_| !open) else {
+            return self.act(|s| s.say(if open { l(lang, "Files cannot be put in this archive.", "لا يمكن إضافة ملفات إلى هذا الأرشيف.") } else { l(lang, "Open a folder first, then paste.", "افتح مجلدًا أولًا، ثم الصق.") }.to_owned(), true));
+        };
+        let inbox = self.inbox.clone();
+        std::thread::spawn(move || {
+            work::copy_into(&files, &dir);
+            send(&inbox, Msg::Pasted);
+        });
+    }
+
+    fn to_clipboard(&self, files: &[PathBuf]) {
+        let copied = drag_out::copy_files(files);
+        self.act(|s| match copied {
+            Ok(()) => {
+                let said = s.t("Files copied to the clipboard. Press Ctrl+V in the folder.");
+                s.say(said, false)
+            }
+            Err(e) => s.say(e, true),
+        });
+    }
+
     fn drag(self: &Rc<Self>, path: &str) {
         let entries: Vec<String> = {
             let mut s = self.st.borrow_mut();
@@ -934,7 +1044,8 @@ impl App {
             let s = self.st.borrow();
             (Self::entry_options(&s, entries.clone(), dir.clone(), None), s.listing.clone())
         };
-        let (Some(opts), Some(listing)) = (opts, listing) else { return };
+        let (Some(mut opts), Some(listing)) = (opts, listing) else { return };
+        opts.selected_entries.extend(self.st.borrow().left_out());
         let Some((cancel, tracker, inbox)) = self.start_job(Doing::Opening, file_name(&listing.archive_path), true) else { return };
         self.work(move || {
             let result = match work::doubt(&listing, &opts) {
@@ -956,15 +1067,7 @@ impl App {
             if self.st.borrow().listing.is_none() {
                 return;
             }
-            let copied = drag_out::copy_files(&files);
-            self.act(|s| match copied {
-                Ok(()) => {
-                    let said = s.t("Files copied to the clipboard. Press Ctrl+V in the folder.");
-                    s.say(said, false)
-                }
-                Err(e) => s.say(e, true),
-            });
-            return;
+            return self.to_clipboard(&files);
         }
         let app = self.clone();
         host::outside(move || {
@@ -1094,7 +1197,8 @@ impl App {
     }
 
     pub fn extract_to(&self) {
-        self.dialog(|lang| Msg::ExtractTo(dialogs::pick_folder_dialog(lang, "Select Extract Folder")));
+        let dir = PathBuf::from(&self.st.borrow().prefs.extract_dir);
+        self.dialog(move |lang| Msg::ExtractTo(dialogs::pick_folder_dialog(lang, "Select Extract Folder", Some(&dir))));
     }
 
     pub fn pick_rar(&self) {
@@ -1106,7 +1210,7 @@ impl App {
     }
 
     pub fn add_folder(&self) {
-        self.dialog(|lang| Msg::Inputs(dialogs::pick_folder_dialog(lang, "Select Folder to Compress").into_iter().collect()));
+        self.dialog(|lang| Msg::Inputs(dialogs::pick_folder_dialog(lang, "Select Folder to Compress", None).into_iter().collect()));
     }
 
     /// Where a copy with UTF-8 names goes.
@@ -1123,6 +1227,7 @@ impl App {
         if s.job.is_some() {
             return None;
         }
+        work::go_calmly(s.prefs.calm);
         let cancel = CancelToken::new();
         s.job = Some(Job { doing, name, at: None, started: Instant::now(), cancel: cancel.clone(), can_pause });
         s.sheet = None;
@@ -1150,7 +1255,7 @@ impl App {
             target: s.beside(&archive_path, target),
             archive_path,
             password: s.password.clone().filter(|_| open),
-            selected_entries: if open { s.picked.iter().cloned().collect() } else { Vec::new() },
+            selected_entries: s.picked.iter().filter(|_| open).cloned().chain(s.left_out()).collect(),
             overwrite: false,
             name_encoding: if open { s.encoding } else { NameEncoding::Auto },
         })
@@ -1188,6 +1293,10 @@ impl App {
             if let Some(doubt) = ask {
                 return done(Outcome::Doubted(Box::new(opts), how, doubt));
             }
+            how.blocked = listing.entries.iter().filter(|e| !e.is_dir).filter(|e| {
+                let (types, chosen): (Vec<_>, Vec<_>) = opts.selected_entries.iter().cloned().partition(|p| p.starts_with('\0'));
+                !types.is_empty() && flixrar_core::formats::matches_selection(&e.path, &chosen) && !flixrar_core::formats::matches_selection(&e.path, &types)
+            }).count();
             let run = if how.keep_both { flixrar_core::extract_keep_both } else { flixrar_core::extract_archive };
             let result = run(&opts, 0, &tracker, &cancel);
             done(Outcome::Extracted(Box::new(opts), how, result));
@@ -1273,7 +1382,7 @@ impl App {
             } else {
                 Vec::new()
             };
-            (chosen, s.folder.clone().filter(|_| s.listing.is_none()))
+            (chosen, s.folder.clone().filter(|_| s.listing.is_none() && s.prefs.save_dir.is_empty()))
         };
         self.new_archive(inputs, dest, false);
     }
@@ -1282,10 +1391,13 @@ impl App {
         self.act(|s| {
             s.view = View::Files;
             s.say(String::new(), false);
+            // A .rar needs WinRAR, which may be gone.
+            let format = if s.prefs.format == ArchiveFormat::Rar && !s.has_rar() { ArchiveFormat::Zip } else { s.prefs.format };
+            let dest = dest.or_else(|| Some(PathBuf::from(&s.prefs.save_dir)).filter(|d| d.is_dir()));
             s.sheet = Some(Sheet::New(New {
                 inputs,
-                format: ArchiveFormat::Zip,
-                level: CompressionLevel::Normal,
+                format,
+                level: s.prefs.level,
                 split: String::new(),
                 custom: String::new(),
                 password: String::new(),
@@ -1396,6 +1508,57 @@ impl App {
         });
     }
 
+    // About the open archive
+
+    pub fn show_info(&self) {
+        self.act(|s| {
+            if s.listing.is_some() {
+                s.sheet = Some(Sheet::Info { comment: s.details.as_ref().map(|d| d.comment.clone()).unwrap_or_default(), sure: false });
+            }
+        });
+    }
+
+    /// The comment as it stands in the sheet goes in the archive.
+    pub fn save_comment(&self) {
+        let Some(Sheet::Info { comment, .. }) = self.take_sheet() else { return };
+        self.change(Changes { comment: Some(comment.trim_end().to_owned()), ..Changes::default() }, None);
+    }
+
+    pub fn protect(&self) {
+        self.take_sheet();
+        self.change(Changes { protect: true, ..Changes::default() }, None);
+    }
+
+    /// Asked twice: it cannot be taken back.
+    pub fn lock(&self) {
+        if let Some(Sheet::Info { sure: sure @ false, .. }) = &mut self.st.borrow_mut().sheet {
+            *sure = true;
+            return self.dirty.set(true);
+        }
+        self.take_sheet();
+        self.change(Changes { lock: true, ..Changes::default() }, None);
+    }
+
+    pub fn load_comment(&self) {
+        self.dialog(|lang| {
+            let file = dialogs::pick_text_dialog(lang);
+            Msg::Comment(file.map(|f| match f.metadata() {
+                Ok(m) if m.len() > 60_000 => Err(l(lang, "That file is too long for a comment.", "هذا الملف أطول من أن يكون تعليقًا.").to_owned()),
+                _ => std::fs::read(&f).map(|raw| plain_text(&raw)).map_err(|e| e.to_string()),
+            }))
+        });
+    }
+
+    /// Has Microsoft Defender look through the archive.
+    pub fn scan(&self) {
+        let Some(path) = self.st.borrow().archive() else { return };
+        let Some((cancel, _, inbox)) = self.start_job(Doing::Scanning, file_name(&path), false) else { return };
+        self.work(move || {
+            let result = work::scan(&path, &cancel);
+            send(&inbox, Msg::Finished(Outcome::Scanned(path, result)));
+        });
+    }
+
     pub fn repair(&self) {
         let Some(Sheet::Repair(path)) = self.take_sheet() else { return };
         let rar = PathBuf::from(self.st.borrow().rar_path.trim());
@@ -1463,7 +1626,7 @@ impl App {
     fn make(&self, new: New, output: PathBuf, sure: bool) {
         let volume_size = new.volume().unwrap_or(None);
         let password = Some(new.password.clone()).filter(|p| !p.is_empty() && new.locks());
-        let opts = CreateOptions { inputs: new.inputs.clone(), output_path: output, format: new.format, level: new.level, password, threads: 0, volume_size };
+        let opts = CreateOptions { inputs: new.inputs.clone(), output_path: output, format: new.format, level: new.level, password, threads: self.st.borrow().prefs.threads, volume_size };
         if !sure && work::parts_there(&opts) {
             return self.act(|s| s.sheet = Some(Sheet::Replace(new, opts.output_path)));
         }
@@ -1592,6 +1755,78 @@ impl App {
 
     // Settings
 
+    /// Changes a setting and keeps it.
+    pub fn set(&self, key: &str, value: impl Into<serde_json::Value>, f: impl FnOnce(&mut Prefs)) {
+        settings::save(key, value.into());
+        self.act(|s| f(&mut s.prefs));
+    }
+
+    pub fn set_threads(&self, n: usize) {
+        flixrar_core::limit_threads(n);
+        self.set("threads", n, |p| p.threads = n);
+    }
+
+    pub fn forget_recent(&self) {
+        self.set("recent", Vec::<String>::new(), |p| p.recent.clear());
+    }
+
+    /// The kinds of files that open with FlixRAR.
+    pub fn set_types(&self, types: Vec<String>) {
+        self.set("types", types.clone(), |p| p.types = types);
+        self.types_changed();
+    }
+
+    /// Windows is told of the types when they open with FlixRAR at all.
+    pub fn types_changed(&self) {
+        if self.st.borrow().files_on {
+            self.set_files(true);
+        }
+    }
+
+    pub fn set_menu_line(&self, verb: &str, on: bool) {
+        let mut off = self.st.borrow().prefs.menu_off.clone();
+        off.retain(|v| v != verb);
+        if !on {
+            off.push(verb.to_owned());
+        }
+        self.set("menu_off", off.clone(), |p| p.menu_off = off);
+        self.menu_changed();
+    }
+
+    pub fn menu_changed(&self) {
+        if self.st.borrow().menu_on && !cfg!(feature = "demo") {
+            if let Err(e) = context_menu::set_look() {
+                self.act(|s| s.menu_error = e);
+            }
+        }
+    }
+
+    pub fn set_shortcut(&self, at: Where, on: bool) {
+        // The trial build is thrown away: no shortcut is to lead to it.
+        let ok = cfg!(feature = "demo") || shortcuts::set(at, on);
+        if ok {
+            self.act(|s| s.shortcuts[at as usize] = on);
+        }
+    }
+
+    pub fn pick_folder(&self, which: Folder) {
+        let dir = {
+            let s = self.st.borrow();
+            PathBuf::from(match which {
+                Folder::Extract => &s.prefs.extract_dir,
+                Folder::Save => &s.prefs.save_dir,
+            })
+        };
+        self.dialog(move |lang| Msg::Folder(which, dialogs::pick_folder_dialog(lang, "Select Folder", Some(&dir))));
+    }
+
+    pub fn set_folder(&self, which: Folder, dir: String) {
+        match which {
+            Folder::Extract => self.set("extract_dir", dir.clone(), |p| p.extract_dir = dir),
+            Folder::Save => self.set("save_dir", dir.clone(), |p| p.save_dir = dir),
+        }
+    }
+
     pub fn set_language(&self, lang: Language) {
         settings::save("language", lang.code().into());
         self.act(|s| {
@@ -1632,7 +1867,12 @@ impl App {
     }
 
     pub fn show_settings(&self) {
-        self.act(|s| s.view = View::Settings);
+        self.act(|s| {
+            s.view = View::Settings;
+            if !cfg!(feature = "demo") {
+                s.shortcuts = [Where::Desktop, Where::StartMenu].map(shortcuts::there);
+            }
+        });
         self.look_at_files();
     }
 
@@ -1687,7 +1927,7 @@ impl App {
             #[cfg(feature = "demo")]
             let found = Ok(updater::UpdateInfo {
                 current_version: VERSION.into(),
-                latest_version: "1.1.0".into(),
+                latest_version: "9.0.0".into(),
                 update_available: true,
                 release_url: REPO.into(),
                 notes: "### العربية\n- عارض صور أسرع داخل الأرشيف\n- إصلاح سحب الملفات إلى سطح المكتب\n- خيار جديد لإغلاق نافذة التقدم\n\n### English\n- A faster image viewer\n- Dragging files out is fixed\n- A new setting for the progress window".into(),
@@ -1761,7 +2001,7 @@ impl App {
 
     // Keys
 
-    pub fn key(&self, code: u32, ctrl: bool) -> bool {
+    pub fn key(self: &Rc<Self>, code: u32, ctrl: bool) -> bool {
         let (sheet, viewer, files, quick) = {
             let s = self.st.borrow();
             (s.sheet.is_some() || s.job.is_some(), s.viewer.is_some(), s.view == View::Files, s.quick.is_some())
@@ -1799,8 +2039,17 @@ impl App {
             // Ctrl+O, Ctrl+N
             (0x4F, true) => self.open(),
             (0x4E, true) => self.add(),
+            (0x41, true) if files && !flixui::scene::typing() && host::held(0x10) => self.turn_choice(),
+            (0x6A, false) if files && !flixui::scene::typing() => self.turn_choice(),
             // Ctrl+A, where no field has it.
             (0x41, true) if files && !flixui::scene::typing() => self.act(|s| s.picked = rows::rows(s).iter().map(|r| r.path.clone()).collect()),
+            // The rest of them: Ctrl+Shift+A, or * of the numbers as in WinRAR. It stands before Ctrl+A.
+            // Ctrl+C, Ctrl+V, Ctrl+I
+            (0x43, true) if files && !flixui::scene::typing() => self.copy(),
+            (0x56, true) if files && !flixui::scene::typing() => self.paste(),
+            (0x49, true) if files && self.st.borrow().listing.is_some() => self.show_info(),
+            // Ctrl+F, F3
+            (0x46, true) | (0x72, false) if files => self.act(|s| s.find += 1),
             (0x74, false) => self.reload(),
             // Delete, F2
             (0x2E, false) if files && !flixui::scene::typing() => self.ask_delete(),
@@ -1810,6 +2059,11 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// What is chosen is left, and the rest is chosen.
+    fn turn_choice(&self) {
+        self.act(|s| s.picked = rows::rows(s).iter().map(|r| r.path.clone()).filter(|p| !s.picked.contains(p)).collect());
     }
 
     /// The keys of the list, while nothing that is typed in has them.
@@ -1834,6 +2088,10 @@ impl App {
             self.take(msg);
         }
         self.look();
+        taskbar::show(match &self.st.borrow().job {
+            Some(job) if job.shows() => taskbar::Shown::At(job.at.as_ref().map_or(0.0, |e| e.percent) as u8, job.paused()),
+            _ => taskbar::Shown::Nothing,
+        });
         let title = {
             let s = self.st.borrow();
             match (&s.quick, &s.job, &s.listing) {
@@ -1854,7 +2112,26 @@ impl App {
             self.st.borrow_mut().dialog_open = false;
         }
         match msg {
-            Msg::Look | Msg::Open(None) | Msg::ExtractTo(None) | Msg::Save(None) | Msg::CopyTo(None) | Msg::Rar(None) => {}
+            Msg::Look | Msg::Open(None) | Msg::ExtractTo(None) | Msg::Save(None) | Msg::CopyTo(None) | Msg::Rar(None) | Msg::Folder(_, None) | Msg::Comment(None) => {}
+            Msg::Folder(which, Some(dir)) => self.set_folder(which, dir.display().to_string()),
+            Msg::Comment(Some(text)) => {
+                let mut s = self.st.borrow_mut();
+                match text {
+                    Ok(text) => {
+                        if let Some(Sheet::Info { comment, .. }) = &mut s.sheet {
+                            *comment = text;
+                        }
+                    }
+                    Err(e) => s.say(e, true),
+                }
+            }
+            Msg::Details(path, details) => {
+                let mut s = self.st.borrow_mut();
+                if s.listing.as_ref().is_some_and(|o| o.archive_path == path) {
+                    s.details = Some(details);
+                }
+            }
+            Msg::Pasted => self.reload(),
             Msg::Open(Some(path)) => self.list(path, true),
             Msg::ExtractTo(Some(dir)) => self.extract(ExtractTarget::Custom(dir)),
             Msg::Inputs(paths) => self.add_inputs(paths),
@@ -1881,6 +2158,9 @@ impl App {
                         }
                         s.listing = None;
                         s.password = None;
+                        if s.prefs.last_folder && !same {
+                            settings::save("folder", folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default().into());
+                        }
                         s.folder = folder;
                         s.items = items;
                         if same {
@@ -1911,6 +2191,7 @@ impl App {
                 }
             }
             Msg::Finished(outcome) => {
+                work::go_calmly(false);
                 if self.finished(outcome) {
                     host::close();
                 }
@@ -1996,6 +2277,21 @@ impl App {
                 }
                 // A folder that is still being read is not to take its place.
                 s.asked += 1;
+                let path = listing.archive_path.clone();
+                if s.prefs.recent_on && !is_temp(&path) {
+                    let new = path.display().to_string();
+                    s.prefs.recent.retain(|p| *p != new);
+                    s.prefs.recent.insert(0, new);
+                    s.prefs.recent.truncate(10);
+                    settings::save("recent", s.prefs.recent.clone().into());
+                }
+                // Its comment comes a little later, and does not hold the list up.
+                s.details = None;
+                let inbox = self.inbox.clone();
+                std::thread::spawn(move || {
+                    let details = flixrar_core::archive_details(&path).unwrap_or_default();
+                    send(&inbox, Msg::Details(path, details));
+                });
                 s.listing = Some(Arc::new(listing));
                 s.password = ask.password;
                 s.encoding = ask.encoding;
@@ -2030,7 +2326,29 @@ impl App {
                 s.sheet = Some(Sheet::Doubt(opts, how, doubt));
                 return false;
             }
-            Outcome::Extracted(opts, _, Ok(sum)) => {
+            Outcome::Scanned(path, Ok(scan)) => {
+                let locked = s.listing.as_ref().is_some_and(|l| l.archive_path == path && l.has_encrypted_entries);
+                let (said, bad) = match scan {
+                    work::Scan::Clean if locked => (l(s.lang, "Nothing harmful was found, but Defender cannot look inside files locked with a password.", "لم يُعثر على شيء ضار، لكن Defender لا يرى داخل الملفات المقفلة بكلمة مرور.").to_owned(), false),
+                    work::Scan::Clean => (l(s.lang, "Microsoft Defender found nothing harmful.", "لم يجد Microsoft Defender أي شيء ضار.").to_owned(), false),
+                    work::Scan::Found(names) => (format!("{} {}", l(s.lang, "Careful, Microsoft Defender found:", "انتبه، وجد Microsoft Defender:"), isolate(&names.join(", "))), true),
+                    work::Scan::Unavailable => (l(s.lang, "Microsoft Defender could not scan it. It may be turned off, or another antivirus is used.", "لم يستطع Microsoft Defender فحصه. قد يكون متوقفًا، أو يعمل برنامج حماية آخر مكانه.").to_owned(), true),
+                };
+                s.done(said, bad);
+                return false;
+            }
+            Outcome::Extracted(opts, how, Ok(sum)) => {
+                if s.prefs.open_after {
+                    work::shell_open(&sum.output_path, "open");
+                }
+                if how.blocked > 0 {
+                    let said = format!("{} {}", l(s.lang, "Extracted. Files left out because of their type, as in Settings:", "تم الاستخراج. ملفات لم تُستخرج بسبب نوعها، كما في الإعدادات:"), how.blocked);
+                    if s.listing.as_ref().is_some_and(|l| l.archive_path == opts.archive_path) {
+                        s.know(opts.password);
+                    }
+                    s.done(said, false);
+                    return false;
+                }
                 if s.listing.as_ref().is_some_and(|l| l.archive_path == opts.archive_path) {
                     s.know(opts.password);
                 }
@@ -2062,6 +2380,9 @@ impl App {
             Outcome::Changed(path, changes, password, Ok(())) => {
                 let said = match () {
                     _ if !changes.delete.is_empty() => l(s.lang, "Removed from the archive.", "حُذف من الأرشيف."),
+                    _ if changes.lock => l(s.lang, "The archive is locked: it cannot be changed any more.", "قُفل الأرشيف، ولا يمكن تعديله بعد الآن."),
+                    _ if changes.protect => l(s.lang, "A recovery record was added.", "أُضيف سجل الاستعادة."),
+                    _ if changes.comment.is_some() => l(s.lang, "The comment was saved.", "حُفظ التعليق."),
                     _ if changes.rename.is_some() => l(s.lang, "Renamed.", "أُعيدت التسمية."),
                     _ => l(s.lang, "Added to the archive.", "أُضيف إلى الأرشيف."),
                 };
@@ -2137,7 +2458,7 @@ impl App {
                 s.sheet = Some(Sheet::Repair(path));
                 return false;
             }
-            Outcome::Changed(_, _, _, Err(e)) | Outcome::Repaired(Err(e)) | Outcome::Extracted(_, _, Err(e)) | Outcome::Created { result: Err(e), .. } | Outcome::Copied(Err(e)) | Outcome::Tested(_, _, Err(e)) | Outcome::Opened(_, _, Err(e)) | Outcome::Ready(Err(e)) => {
+            Outcome::Scanned(_, Err(e)) | Outcome::Changed(_, _, _, Err(e)) | Outcome::Repaired(Err(e)) | Outcome::Extracted(_, _, Err(e)) | Outcome::Created { result: Err(e), .. } | Outcome::Copied(Err(e)) | Outcome::Tested(_, _, Err(e)) | Outcome::Opened(_, _, Err(e)) | Outcome::Ready(Err(e)) => {
                 if matches!(e, FlixRarError::Cancelled) && s.quick.is_some() {
                     s.job = None;
                     host::close();
@@ -2156,6 +2477,18 @@ impl App {
     }
 }
 
+/// The text of a file, whichever way its letters are written.
+fn plain_text(raw: &[u8]) -> String {
+    let wide = |raw: &[u8], of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&raw.chunks_exact(2).map(|p| of([p[0], p[1]])).collect::<Vec<_>>());
+    let text = match raw {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => flixrar_core::text_of(raw),
+    };
+    text.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect()
+}
+
 /// What the side shows of a text: a few lines, with nothing in them that is no letter.
 fn first_lines(text: &str) -> String {
     let line = |l: &str| l.replace('\t', "    ").chars().filter(|c| !c.is_control()).take(200).collect::<String>();
@@ -2167,6 +2500,13 @@ mod tests {
     #[test]
     fn a_preview_has_no_tabs_or_control_letters() {
         assert_eq!(super::first_lines("\tif x\u{1}\r\nب\u{7f}"), "    if x\nب");
+    }
+
+    #[test]
+    fn a_text_file_is_read_as_it_was_written() {
+        assert_eq!(super::plain_text("\u{feff}سطر\r\nb".as_bytes()), "سطر\nb");
+        assert_eq!(super::plain_text(&[0xFF, 0xFE, 0x33, 0x06, 0x0A, 0]), "س\n");
+        assert_eq!(super::plain_text("نص".as_bytes()), "نص");
     }
 }
 

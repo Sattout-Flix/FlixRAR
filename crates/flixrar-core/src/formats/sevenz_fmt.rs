@@ -31,7 +31,7 @@ fn open(set: &VolumeSet, password: Option<&str>) -> Result<ArchiveReader<BufRead
 
 /// More threads would each need the memory of a whole dictionary.
 fn threads() -> u32 {
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u32)
+    crate::threads().min(4) as u32
 }
 
 fn modified_secs(entry: &ArchiveEntry) -> Option<u64> {

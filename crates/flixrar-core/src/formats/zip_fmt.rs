@@ -528,11 +528,8 @@ fn format_zip_time(dt: Option<zip::DateTime>) -> Option<String> {
 }
 
 pub fn build_rayon_pool(threads: usize) -> Result<rayon::ThreadPool, FlixRarError> {
-    let mut builder = rayon::ThreadPoolBuilder::new();
-    if threads > 0 {
-        builder = builder.num_threads(threads);
-    }
-    builder
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(if threads > 0 { threads } else { crate::threads() })
         .build()
         .map_err(|e| FlixRarError::Other(format!("failed to initialize worker pool: {e}")))
 }

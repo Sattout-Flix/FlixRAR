@@ -72,7 +72,7 @@ fn label(root: &Path) -> String {
 }
 
 /// Where the user's own folders are: they may have been moved to another drive.
-fn own_folder(value: &str, usual: &str) -> Option<PathBuf> {
+pub fn own_folder(value: &str, usual: &str) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
     let set = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")

@@ -117,7 +117,7 @@ fn shell(rest: &[OsString], lang: Language) -> Option<Launch> {
             Launch::Extract { archive: first, target }
         }
         "extract-to" => {
-            let dir = dialogs::pick_folder_dialog(lang, "Select Extract Folder")?;
+            let dir = dialogs::pick_folder_dialog(lang, "Select Extract Folder", Some(Path::new(&crate::settings::Prefs::load().extract_dir)))?;
             let inputs = one_of_each(inputs);
             for other in &inputs[1..] {
                 spawn("extract-here", other, Some(&dir));

@@ -40,6 +40,15 @@ pub fn register(hkcu: &RegKey, exe: &Path, language: &str) -> Result<(), String>
     settings.set_value("MenuLanguage", &language).map_err(err)
 }
 
+/// How the menu looks: the verbs that are left out, whether its lines stand in Explorer's own menu,
+/// and whether they have icons.
+pub fn set_look(hkcu: &RegKey, off: &str, flat: bool, icons: bool) -> std::io::Result<()> {
+    let (settings, _) = hkcu.create_subkey(r"Software\FlixRAR")?;
+    settings.set_value("MenuOff", &off)?;
+    settings.set_value("MenuFlat", &if flat { "1" } else { "0" })?;
+    settings.set_value("MenuIcons", &if icons { "1" } else { "0" })
+}
+
 pub fn unregister(hkcu: &RegKey) {
     for key in HANDLERS {
         let _ = hkcu.delete_subkey_all(key);

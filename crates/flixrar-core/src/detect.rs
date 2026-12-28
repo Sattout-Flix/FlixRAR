@@ -40,11 +40,19 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, FlixRarError> {
         return Ok(ArchiveFormat::TarBz2);
     }
 
+    if is_tar_lz_name(&name) {
+        return Ok(ArchiveFormat::TarLz);
+    }
+    if is_tar_z_name(&name) {
+        return Ok(ArchiveFormat::TarZ);
+    }
+
     match Path::new(&name)
         .extension()
         .and_then(|s| s.to_str())
     {
-        Some("zip") => Ok(ArchiveFormat::Zip),
+        // A program for Java and a newer .zip are .zip files inside.
+        Some("zip" | "zipx" | "jar") => Ok(ArchiveFormat::Zip),
         Some("7z") => Ok(ArchiveFormat::SevenZ),
         Some("rar") => Ok(ArchiveFormat::Rar),
         Some("tar") => Ok(ArchiveFormat::Tar),
@@ -54,6 +62,11 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, FlixRarError> {
         Some("xz") => Ok(ArchiveFormat::Xz),
         Some("bz2") => Ok(ArchiveFormat::Bz2),
         Some("cab") => Ok(ArchiveFormat::Cab),
+        Some("lz") => Ok(ArchiveFormat::Lz),
+        Some("z") => Ok(ArchiveFormat::Z),
+        Some("lzh" | "lha") => Ok(ArchiveFormat::Lzh),
+        Some("arj") => Ok(ArchiveFormat::Arj),
+        Some("uue" | "uu") => Ok(ArchiveFormat::Uue),
         _ => Err(FlixRarError::UnsupportedFormat(
             path.display().to_string(),
         )),
@@ -62,6 +75,14 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, FlixRarError> {
 
 fn is_tar_xz_name(lower: &str) -> bool {
     lower.ends_with(".tar.xz") || lower.ends_with(".txz")
+}
+
+fn is_tar_lz_name(lower: &str) -> bool {
+    lower.ends_with(".tar.lz") || lower.ends_with(".tlz")
+}
+
+fn is_tar_z_name(lower: &str) -> bool {
+    lower.ends_with(".tar.z") || lower.ends_with(".taz")
 }
 
 fn is_tar_bz2_name(lower: &str) -> bool {
@@ -148,6 +169,32 @@ fn detect_by_magic_set(vol_set: &VolumeSet) -> Result<Option<ArchiveFormat>, Fli
         return Ok(Some(ArchiveFormat::Bz2));
     }
 
+    // LZIP: "LZIP" and the version, which is 1
+    if buf.starts_with(b"LZIP\x01") {
+        if is_tar_lz_name(&lower) || holds_tar(vol_set, ArchiveFormat::TarLz) {
+            return Ok(Some(ArchiveFormat::TarLz));
+        }
+        return Ok(Some(ArchiveFormat::Lz));
+    }
+
+    // The Unix program "compress": 1F 9D, and the most bits of a code
+    if buf.len() >= 3 && buf.starts_with(&[0x1F, 0x9D]) && (9..=16).contains(&(buf[2] & 0x1F)) {
+        if is_tar_z_name(&lower) || holds_tar(vol_set, ArchiveFormat::TarZ) {
+            return Ok(Some(ArchiveFormat::TarZ));
+        }
+        return Ok(Some(ArchiveFormat::Z));
+    }
+
+    // LZH: the size of the header and its checksum come before the method, "-lh5-"
+    if buf.len() > 21 && (buf[2..].starts_with(b"-lh") || buf[2..].starts_with(b"-lz")) && buf[6] == b'-' && buf[20] <= 3 {
+        return Ok(Some(ArchiveFormat::Lzh));
+    }
+
+    // ARJ: 60 EA, the size of the header, and 2 for the header of the archive itself
+    if buf.len() > 10 && buf.starts_with(&[0x60, 0xEA]) && u16::from_le_bytes([buf[2], buf[3]]) <= 2600 && buf[10] == 2 {
+        return Ok(Some(ArchiveFormat::Arj));
+    }
+
     // TAR: "ustar" at offset 257
     if buf.len() >= 263 && &buf[257..262] == b"ustar" {
         return Ok(Some(ArchiveFormat::Tar));
@@ -199,8 +246,10 @@ pub fn archive_folder_stem(path: &Path) -> String {
     let name = stripped.as_str();
     let lower = name.to_ascii_lowercase();
     for suffix in [
-        ".tar.gz", ".tar.zst", ".tar.xz", ".tar.bz2", ".tgz", ".tzst", ".txz", ".tbz2", ".tbz", ".zip", ".7z",
-        ".rar", ".tar", ".gz", ".zst", ".iso", ".xz", ".bz2", ".cab",
+        ".tar.gz", ".tar.zst", ".tar.xz", ".tar.bz2", ".tgz", ".tzst", ".txz", ".tbz2", ".tbz", ".tar.lz",
+        ".tlz", ".tar.z", ".taz", ".zipx", ".zip", ".jar", ".7z",
+        ".rar", ".tar", ".gz", ".zst", ".iso", ".xz", ".bz2", ".cab", ".lz", ".z", ".lzh", ".lha", ".arj",
+        ".uue", ".uu",
     ] {
         if lower.ends_with(suffix) && name.len() > suffix.len() {
             return name[..name.len() - suffix.len()].to_owned();

@@ -2,12 +2,13 @@ use bzip2::read::MultiBzDecoder;
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use lzma_rust2::XzReader;
+use lzma_rust2::{LzipReader, XzReader};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use tar::{Archive, Builder, EntryType};
 
+use crate::formats::lzw::Unlzw;
 use crate::formats::{
     build_listing_from_volumes, collect_input_items, format_unix_timestamp, make_entry,
     matches_selection, unreadable,
@@ -36,6 +37,8 @@ fn single_file_method(format: ArchiveFormat) -> Option<&'static str> {
         ArchiveFormat::Xz => Some("XZ"),
         ArchiveFormat::Bz2 => Some("BZip2"),
         ArchiveFormat::Zst => Some("Zstandard"),
+        ArchiveFormat::Lz => Some("LZip"),
+        ArchiveFormat::Z => Some("LZW"),
         _ => None,
     }
 }
@@ -68,6 +71,8 @@ pub fn open_decoder<'a>(
         }
         // Parallel tools write many bzip2 streams one after the other.
         ArchiveFormat::TarBz2 | ArchiveFormat::Bz2 => Box::new(MultiBzDecoder::new(input)),
+        ArchiveFormat::TarLz | ArchiveFormat::Lz => Box::new(LzipReader::new(input)),
+        ArchiveFormat::TarZ | ArchiveFormat::Z => Box::new(Unlzw::new(input)),
         _ => return Err(FlixRarError::UnsupportedFormat(vol_set.first_volume.display().to_string())),
     })
 }

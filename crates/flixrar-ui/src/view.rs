@@ -2,7 +2,9 @@
 use crate::browse::Kind;
 use crate::i18n::{Language, trf_os};
 use crate::rows::{self, Row};
-use crate::state::{self, App, Doing, Job, New, Peek, Place, Sheet, Sort, State, Theme, View, PAGE, REPO, size};
+use crate::shortcuts::Where;
+use crate::state::{self, App, Doing, Folder, Job, New, Peek, Place, Sheet, Sort, State, Tab, Theme, View, PAGE, REPO, size};
+use crate::{file_types, settings};
 pub use crate::state::VERSION;
 use crate::work::Doubt;
 use flixrar_core::{ArchiveFormat, CompressionLevel, ExtractTarget, NameEncoding};
@@ -25,6 +27,7 @@ pub const MENU: &str = r#"<path d="M5 6h14M5 12h14M5 18h9"/>"#;
 pub const BOX: &str = r#"<path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM3 4h18v4H3zM10 12h4"/>"#;
 const EYE: &str = r#"<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#;
 const EYE_OFF: &str = r#"<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM4 4l16 16"/><circle cx="12" cy="12" r="3"/>"#;
+const CLOCK: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/>"#;
 pub const MIN: &str = r#"<path d="M5 12h14"/>"#;
 const MAX: &str = r#"<rect x="5" y="5" width="14" height="14" rx="2"/>"#;
 const PEN: &str = r#"<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>"#;
@@ -256,7 +259,9 @@ fn files_view(app: &Rc<App>, s: &State) -> El {
     if !inside {
         tools = tools.child(tool(AGAIN, l(s, "Refresh", "تحديث"), true, move || again.reload()));
     }
-    tools = tools.child(field("search", "text", &s.search, &l(s, "Search files...", "ابحث في الملفات...")).on_edit(move |v| {
+    // Asked for from the keyboard, it is made anew: a new field takes the focus.
+    let find = field("search", "text", &s.search, &l(s, "Search files...", "ابحث في الملفات...")).key(format!("find:{}", s.find)).attr_if("autofocus", "", s.find > 0);
+    tools = tools.child(find.on_edit(move |v| {
         search.act(|s| s.search_for(v))
     }));
 
@@ -388,10 +393,7 @@ fn info(app: &Rc<App>, s: &State) -> El {
     if let Some(open) = &s.listing {
         if let Some(row) = &row {
             let peek = match s.peek.as_ref().filter(|p| p.0 == row.path).map(|p| &p.2) {
-                Some(Peek::Text(text)) => {
-                    let rtl = text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| ('\u{0590}'..='\u{08FF}').contains(&c));
-                    div("peek text").class_if("rtlt", rtl).children(text.lines().map(|t| words("div", "", if t.is_empty() { " " } else { t })))
-                }
+                Some(Peek::Text(text)) => note_box(text),
                 Some(Peek::Picture(name)) => div("peek").child(img(name)),
                 Some(Peek::Loading) => div("peek mid").child(words("span", "", s.t("Loading..."))),
                 _ => {
@@ -424,7 +426,15 @@ fn info(app: &Rc<App>, s: &State) -> El {
             .child(stat(s.t("Size"), size(open.total_uncompressed)))
             .child(stat(s.t("Packed"), size(open.total_compressed)))
             .child(stat(s.t("Ratio"), saved))
-            .child(div("grow"))
+            .child(match s.details.as_ref().map(|d| d.comment.trim()).filter(|c| !c.is_empty()) {
+                Some(comment) => note_box(comment),
+                None => div("grow"),
+            })
+            .child(
+                div("pair")
+                    .child(button(app, l(s, "Details", "معلومات"), "small", |a| a.show_info()).attr("title", "Ctrl+I"))
+                    .child(button(app, l(s, "Virus scan", "فحص فيروسات"), "small", |a| a.scan()).attr("title", "Microsoft Defender")),
+            )
             .children(extract(here))
             .child_if(mount(&open.archive_path));
     }
@@ -448,7 +458,7 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child_if((!row.date.is_empty()).then(|| stat(s.t("Modified"), row.date.clone())))
                 .child(div("grow"));
             match row.kind {
-                Kind::Archive => panel.child(open).children(extract(s.t("Extract Here"))).child_if(mount(std::path::Path::new(&row.path))),
+                Kind::Archive => panel.child(button(app, l(s, "Virus scan", "فحص فيروسات"), "", |a| a.scan())).child(open).children(extract(s.t("Extract Here"))).child_if(mount(std::path::Path::new(&row.path))),
                 Kind::Drive => panel.child(open.class("primary")),
                 _ => panel.child(open).child(compress(1).class("primary")),
             }
@@ -457,6 +467,11 @@ fn info(app: &Rc<App>, s: &State) -> El {
             .child(img("logo"))
             .child(words("h2", "", "FlixRAR"))
             .child(words("p", "", l(s, "Press an archive twice to open it, choose files to compress them, or drop them here.", "اضغط مرتين على أرشيف لفتحه، أو حدد ملفات لضغطها، أو أفلتها هنا.")))
+            .child_if((!s.prefs.recent.is_empty()).then(|| words("div", "lately-title", l(s, "Recent", "المفتوحة مؤخرًا"))))
+            .children(s.prefs.recent.iter().take(6).map(|p| {
+                let (a, path) = (app.clone(), std::path::PathBuf::from(p));
+                div("lately").attr("title", p.clone()).child(icon(BOX)).child(words("span", "", ltr(state::file_name(&path)))).on_click(move || a.list(path.clone(), true))
+            }))
             .child(div("grow"))
             .child(button(app, s.t("Open"), "primary", |a| a.open()))
             .child(button(app, l(s, "Compress files", "ضغط ملفات"), "", |a| a.add())),
@@ -471,6 +486,15 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child(compress(n).class("primary"))
         }
     }
+}
+
+/// The first lines of a comment, on the side its letters begin.
+fn note_box(text: &str) -> El {
+    div("peek text").class_if("rtlt", starts_rtl(text)).children(text.lines().take(40).map(|t| words("div", "", if t.is_empty() { " " } else { t })))
+}
+
+fn starts_rtl(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| ('\u{0590}'..='\u{08FF}').contains(&c))
 }
 
 fn status(s: &State) -> El {
@@ -576,35 +600,178 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
         words("div", "", label).class_if("on", s.theme == v).on_click(move || a.set_theme(v))
     }));
 
+    let tabs = div("seg tabs").children([(Tab::General, l(s, "General", "عام")), (Tab::Windows, l(s, "Integration", "التكامل")), (Tab::Extract, l(s, "Extracting", "الاستخراج")), (Tab::Compress, l(s, "Compressing", "الضغط"))].map(|(v, label)| {
+        let a = app.clone();
+        words("div", "", label).class_if("on", s.tab == v).on_click(move || a.act(|s| s.tab = v))
+    }));
+    let page = div("page").key(format!("settings:{}", s.tab as u8)).child(head(s.t("Settings"), l(s, "Everything is saved as soon as you change it.", "كل تغيير يُحفظ فورًا."))).child(tabs);
+    match s.tab {
+        Tab::General => page
+            .child(update)
+            .child(card(GLOBE, l(s, "Language", "اللغة"), l(s, "Of the window and the right-click menu", "لغة النافذة وقائمة الزر الأيمن"), false).child(language))
+            .child(card(SUN, l(s, "Theme", "المظهر"), l(s, "Of this program only", "لهذا البرنامج فقط"), false).child(theme))
+            .child(card(CHECK, l(s, "Window when the work is done", "نافذة عند انتهاء العمل"), l(s, "After extracting or compressing from the right-click menu", "بعد الاستخراج أو الضغط من الزر الأيمن"), false).child(toggle(app, s.done_window, |a, on| {
+                crate::settings::save("done_window", on.into());
+                a.act(|s| s.done_window = on)
+            })))
+            .child(card(OPEN, l(s, "Start where I left off", "ابدأ من حيث توقفت"), l(s, "FlixRAR opens at the last folder you were in", "يفتح FlixRAR على آخر مجلد كنت فيه"), false).child(toggle(app, s.prefs.last_folder, |a, on| {
+                if let (true, Some(dir)) = (on, a.st.borrow().folder.as_ref()) {
+                    crate::settings::save("folder", dir.display().to_string().into());
+                }
+                a.set("last_folder", on, |p| p.last_folder = on)
+            })))
+            .child(
+                card(CLOCK, l(s, "Recent archives", "آخر الأرشيفات"), l(s, "Shown beside the list of This PC", "تظهر بجانب قائمة «هذا الجهاز»"), false)
+                    .child_if((!s.prefs.recent.is_empty()).then(|| button(app, l(s, "Clear", "مسح القائمة"), "", |a| a.forget_recent())))
+                    .child(toggle(app, s.prefs.recent_on, |a, on| {
+                        if !on {
+                            a.forget_recent();
+                        }
+                        a.set("recent_on", on, |p| p.recent_on = on)
+                    })),
+            ),
+        Tab::Windows => integration(app, s, page),
+        Tab::Extract => page
+            .child(folder_card(app, s, l(s, "Folder for extracted files", "مجلد الملفات المستخرجة"), l(s, "\"Extract To...\" begins here", "يبدأ منه «استخراج إلى...»"), &s.prefs.extract_dir, Folder::Extract))
+            .child(card(OPEN, l(s, "Open the folder afterwards", "فتح المجلد بعد الانتهاء"), l(s, "To see the files as soon as they are extracted", "لترى الملفات فور استخراجها"), false).child(toggle(app, s.prefs.open_after, |a, on| a.set("open_after", on, |p| p.open_after = on))))
+            .child({
+                let a = app.clone();
+                let block = field("field long", "text", &s.prefs.block, "exe bat cmd").on_edit(move |v| a.set("block", v, |p| p.block = v.to_owned()));
+                fold(card(LOCK, l(s, "Do not extract some types", "عدم استخراج أنواع معينة"), l(s, "For archives you do not trust: programs in them stay inside", "للأرشيفات غير الموثوقة: تبقى البرامج داخلها"), false).child(toggle(app, s.prefs.block_on, |a, on| a.set("block_on", on, |p| p.block_on = on))))
+                    .child_if(s.prefs.block_on.then(|| div("row2").child(words("span", "", l(s, "Types", "الأنواع"))).child(block)))
+            }),
+        Tab::Compress => compress_tab(app, s, page),
+    }
+}
+
+/// A card with more below it.
+fn fold(top: El) -> El {
+    div("fold").child(top)
+}
+
+fn folder_card(app: &Rc<App>, s: &State, title: String, note: String, now: &str, which: Folder) -> El {
+    let gone = !now.is_empty() && !std::path::Path::new(now).is_dir();
+    let note = match now {
+        "" => note,
+        _ if gone => format!("{} {}", l(s, "This folder is not there:", "هذا المجلد غير موجود:"), state::isolate(now)),
+        _ => state::isolate(now),
+    };
+    card(OPEN, title, note, gone)
+        .child_if((!now.is_empty()).then(|| button(app, l(s, "Default", "الافتراضي"), "", move |a| a.set_folder(which, String::new()))))
+        .child(button(app, l(s, "Browse...", "تصفّح..."), "", move |a| a.pick_folder(which)))
+}
+
+/// All that ties FlixRAR to Windows: its file types, the lines of the right-click menu, shortcuts.
+fn integration(app: &Rc<App>, s: &State, page: El) -> El {
+    let (files_note, files_bad) = match () {
+        _ if !s.files_error.is_empty() => (s.files_error.clone(), true),
+        _ if !s.files_on || s.files_others.is_empty() => (l(s, "On a double press, and with its icon", "بالضغط مرتين، وتأخذ أيقونته"), false),
+        _ => (l(s, "In Windows, another program opens the marked types", "الأنواع المعلّمة بنقطة يفتحها ويندوز ببرنامج آخر"), true),
+    };
+    let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Choose in Windows", "اختر من ويندوز"), "", |_| file_types::choose_in_windows()));
+    let types = &s.prefs.types;
+    let chips = div("chips").children(file_types::GROUPS.iter().map(|(name, exts)| {
+        let on = types.iter().any(|t| t == name);
+        let other = on && exts.iter().any(|e| s.files_others.iter().any(|o| o == e));
+        let a = app.clone();
+        div("chip")
+            .class_if("on", on)
+            .attr("tabindex", "0")
+            .attr("title", exts.join("  "))
+            .child(div("pick"))
+            .child(words("b", "", *name))
+            .child_if(other.then(|| div("spot")))
+            .on_click(move || {
+                let mut types = a.st.borrow().prefs.types.clone();
+                match types.iter().position(|t| t == name) {
+                    Some(n) => drop(types.remove(n)),
+                    None => types.push((*name).to_owned()),
+                }
+                a.set_types(types)
+            })
+    }));
+    let (edit, done) = (app.clone(), app.clone());
+    let more = field("field long", "text", &s.prefs.more_types, "cbz cbr epub").on_edit(move |v| edit.set("more_types", v, |p| p.more_types = v.to_owned())).on_commit(move |_| done.types_changed());
+    let files = fold(card(BOX, l(s, "Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), files_note, files_bad).child_if(choose).child(toggle(app, s.files_on, |a, on| a.set_files(on)))).child_if(s.files_on.then(|| {
+        div("under")
+            .child(chips)
+            .child(
+                div("row2")
+                    .child(button(app, l(s, "All", "الكل"), "small", |a| a.set_types(file_types::GROUPS.iter().map(|g| g.0.to_owned()).collect())))
+                    .child(button(app, l(s, "Usual", "المعتاد"), "small", |a| a.set_types(file_types::usual())))
+                    .child(button(app, l(s, "None", "لا شيء"), "small", |a| a.set_types(Vec::new())))
+                    .child(div("grow"))
+                    .child(words("span", "", l(s, "More types", "أنواع أخرى")))
+                    .child(more),
+            )
+    }));
+
+    let menu_note = if s.menu_error.is_empty() { l(s, "In File Explorer, without administrator rights", "في مستكشف الملفات، دون صلاحيات المسؤول") } else { s.menu_error.clone() };
+    let lines = [
+        ("open", l(s, "Open with FlixRAR", "فتح باستخدام FlixRAR")),
+        ("add", l(s, "Add to archive...", "إضافة إلى أرشيف...")),
+        ("extract-to", l(s, "Extract files...", "استخراج الملفات...")),
+        ("quick", l(s, "Add to \"name.zip\"", "إضافة إلى «الاسم.zip»")),
+        ("extract-here", l(s, "Extract Here", "استخراج هنا")),
+        ("email-add", l(s, "Compress and email...", "ضغط وإرسال بالبريد...")),
+        ("extract-folder", l(s, "Extract to \"name\"", "استخراج إلى «الاسم»")),
+        ("email-quick", l(s, "Compress to \"name.zip\" and email", "ضغط إلى «الاسم.zip» وإرساله")),
+        ("test", l(s, "Test the archive", "فحص الأرشيف")),
+    ];
+    let tick = |label: String, on: bool, f: Box<dyn Fn(&Rc<App>, bool)>| {
+        let a = app.clone();
+        div("tick half").class_if("on", on).attr("tabindex", "0").child(div("pick")).child(words("span", "", label)).on_click(move || f(&a, !on))
+    };
+    let lines = div("ticks").children(lines.map(|(verb, label)| tick(label, !s.prefs.menu_off.iter().any(|v| v == verb), Box::new(move |a, on| a.set_menu_line(verb, on)))));
+    let look = div("ticks line")
+        .child(tick(l(s, "In one menu called FlixRAR", "داخل قائمة واحدة باسم FlixRAR"), !s.prefs.menu_flat, Box::new(|a, on| {
+            a.set("menu_flat", !on, |p| p.menu_flat = !on);
+            a.menu_changed()
+        })))
+        .child(tick(l(s, "With icons", "مع أيقونات"), s.prefs.menu_icons, Box::new(|a, on| {
+            a.set("menu_icons", on, |p| p.menu_icons = on);
+            a.menu_changed()
+        })));
+    let menu = fold(card(MENU, l(s, "Right-click menu", "قائمة الزر الأيمن"), menu_note, !s.menu_error.is_empty()).child(toggle(app, s.menu_on, |a, on| a.set_menu(on))))
+        .child_if(s.menu_on.then(|| div("under").child(lines).child(look).child(words("p", "", l(s, "Windows 11's own short menu always keeps them in one menu.", "قائمة ويندوز 11 المختصرة تجمعها دائمًا في قائمة واحدة.")))));
+    page.child(files)
+        .child(menu)
+        .child(card(HOME, l(s, "Desktop shortcut", "اختصار على سطح المكتب"), l(s, "FlixRAR's icon on the desktop", "أيقونة FlixRAR على سطح المكتب"), false).child(toggle(app, s.shortcuts[0], |a, on| a.set_shortcut(Where::Desktop, on))))
+        .child(card(BOX, l(s, "Start menu shortcut", "اختصار في قائمة ابدأ"), l(s, "To find it by its name", "لتجده عند البحث باسمه"), false).child(toggle(app, s.shortcuts[1], |a, on| a.set_shortcut(Where::StartMenu, on))))
+}
+
+fn compress_tab(app: &Rc<App>, s: &State, page: El) -> El {
+    let a = app.clone();
+    let format = select(s.prefs.format.label().to_owned(), settings::FORMATS.iter().map(|f| (f.label().to_owned(), f.label().to_owned(), *f == s.prefs.format))).on_pick(move |v| {
+        if let Some(f) = settings::FORMATS.into_iter().find(|f| f.label() == v) {
+            a.set("format", v, |p| p.format = f)
+        }
+    });
+    let a = app.clone();
+    let name = settings::LEVELS.iter().find(|x| x.0 == s.prefs.level).map_or("Normal", |x| x.1);
+    let level = select(s.t(name), settings::LEVELS.iter().map(|x| (x.1.to_owned(), s.t(x.1), x.0 == s.prefs.level))).on_pick(move |v| {
+        if let Some(x) = settings::LEVELS.iter().find(|x| x.1 == v) {
+            a.set("level", v, |p| p.level = x.0)
+        }
+    });
+    let most = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let shown = |n: usize| if n == 0 { l(s, "All", "الكل") } else { n.to_string() };
+    let a = app.clone();
+    let threads = select(shown(s.prefs.threads), [0, 1, 2, 4, 8, 12, 16, 24, 32].into_iter().filter(|n| *n < most).map(|n| (n.to_string(), shown(n), n == s.prefs.threads))).on_pick(move |v| a.set_threads(v.parse().unwrap_or(0)));
+
     let a = app.clone();
     let path = field("field", "text", &s.rar_path, r"C:\Program Files\WinRAR\Rar.exe").on_edit(move |v| {
         a.act(|s| {
             s.rar_path = v.to_owned();
-            crate::settings::save("rar_exe_path", v.trim().into());
+            settings::save("rar_exe_path", v.trim().into());
         })
     });
-
     let no_rar = !s.rar_path.trim().is_empty() && !std::path::Path::new(s.rar_path.trim()).is_file();
-    let menu_note = if s.menu_error.is_empty() { l(s, "In File Explorer, without administrator rights", "في مستكشف الملفات، دون صلاحيات المسؤول") } else { s.menu_error.clone() };
-    let shown = s.files_others.iter().take(6).cloned().collect::<Vec<_>>().join(" · ");
-    let (files_note, files_bad) = match () {
-        _ if !s.files_error.is_empty() => (s.files_error.clone(), true),
-        _ if !s.files_on || s.files_others.is_empty() => (l(s, "On a double press, and with its icon", "بالضغط مرتين، وتأخذ أيقونته"), false),
-        _ => (format!("{} {}", l(s, "Choose FlixRAR in Windows for these:", "اختر FlixRAR من ويندوز لهذه:"), ltr(shown)), true),
-    };
-    let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Choose in Windows", "اختر من ويندوز"), "", |_| crate::file_types::choose_in_windows()));
-    div("page")
-        .key("settings")
-        .child(head(s.t("Settings"), l(s, "Updates, language, look and Windows integration.", "التحديثات واللغة والمظهر والتكامل مع ويندوز.")))
-        .child(update)
-        .child(card(GLOBE, l(s, "Language", "اللغة"), l(s, "Of the window and the right-click menu", "لغة النافذة وقائمة الزر الأيمن"), false).child(language))
-        .child(card(SUN, l(s, "Theme", "المظهر"), l(s, "Of this program only", "لهذا البرنامج فقط"), false).child(theme))
-        .child(card(CHECK, l(s, "Window when the work is done", "نافذة عند انتهاء العمل"), l(s, "After extracting or compressing from the right-click menu", "بعد الاستخراج أو الضغط من الزر الأيمن"), false).child(toggle(app, s.done_window, |a, on| {
-            crate::settings::save("done_window", on.into());
-            a.act(|s| s.done_window = on)
-        })))
-        .child(card(BOX, l(s, "Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), files_note, files_bad).child_if(choose).child(toggle(app, s.files_on, |a, on| a.set_files(on))))
-        .child(card(MENU, l(s, "Right-click menu", "قائمة الزر الأيمن"), menu_note, !s.menu_error.is_empty()).child(toggle(app, s.menu_on, |a, on| a.set_menu(on))))
+    page.child(card(BOX, l(s, "Usual kind", "النوع المعتاد"), l(s, "A new archive begins with it", "يبدأ به كل أرشيف جديد"), false).child(format))
+        .child(card(SWAP, l(s, "Usual compression", "الضغط المعتاد"), l(s, "Max is smaller and slower", "الأقصى أصغر حجمًا وأبطأ"), false).child(level))
+        .child(folder_card(app, s, l(s, "Folder for new archives", "مجلد الأرشيفات الجديدة"), l(s, "Beside the files that are compressed", "بجانب الملفات المضغوطة"), &s.prefs.save_dir, Folder::Save))
+        .child(card(BOLT, l(s, "Processor cores used", "أنوية المعالج المستخدمة"), l(s, "Fewer is slower, and leaves more to other programs", "العدد الأقل أبطأ، ويترك مجالًا للبرامج الأخرى"), false).child(threads))
+        .child(card(CLOCK, l(s, "Other programs first", "الأولوية للبرامج الأخرى"), l(s, "FlixRAR works quietly while you use the computer", "يعمل FlixRAR بهدوء بينما تستخدم الجهاز"), false).child(toggle(app, s.prefs.calm, |a, on| a.set("calm", on, |p| p.calm = on))))
         .child(card(BOX, l(s, "Making RAR files (optional)", "إنشاء ملفات RAR (اختياري)"), if no_rar { l(s, "There is no such file", "لا يوجد ملف بهذا المسار") } else { l(s, "The path of Rar.exe from WinRAR", "مسار Rar.exe من WinRAR") }, no_rar).child(path).child(button(app, l(s, "Browse...", "تصفّح..."), "", |a| a.pick_rar())))
 }
 
@@ -627,7 +794,7 @@ fn about_view(app: &Rc<App>, s: &State) -> El {
         ("Skia", "Google"),
         ("Taffy", "DioxusLabs"),
         ("Archivo", "Omnibus-Type"),
-        ("zip · sevenz · tar · zstd · flate2", "Rust"),
+        ("zip · sevenz · tar · zstd · flate2 · delharc", "Rust"),
     ];
     div("page")
         .key("about")
@@ -689,7 +856,15 @@ fn job_card(app: &Rc<App>, s: &State, job: &Job) -> El {
         Doing::Opening => l(s, "Preparing the files", "جارٍ تجهيز الملفات"),
         Doing::Changing => l(s, "Changing the archive", "جارٍ تعديل الأرشيف"),
         Doing::Repairing => l(s, "Repairing", "جارٍ الإصلاح"),
+        Doing::Scanning => l(s, "Scanning for viruses", "جارٍ فحص الفيروسات"),
     };
+    if job.doing == Doing::Scanning {
+        return div("sheet")
+            .child(words("h2", "", title))
+            .child(words("p", "one", ltr(job.name.clone())))
+            .child(div("moving").child(h("i")))
+            .child(div("actions").child(button(app, s.t("Cancel"), "", |a| a.cancel())));
+    }
     let percent = job.at.as_ref().map_or(0.0, |e| e.percent.clamp(0.0, 100.0));
     let file = job.at.as_ref().map(|e| e.current_file.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| job.name.clone());
     let mut stats = div("stats");
@@ -839,6 +1014,60 @@ fn select(now: String, all: impl Iterator<Item = (String, String, bool)>) -> El 
         .children(all.map(|(value, label, on)| h("option").attr("value", value).checked(on).text(label)))
 }
 
+/// All about the open archive, and what can be done with it as a whole.
+fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool) -> El {
+    let Some(open) = &s.listing else { return div("sheet") };
+    let d = s.details.clone().unwrap_or_default();
+    let is_rar = open.format == ArchiveFormat::Rar;
+    let yes = |on: bool| if on { l(s, "Yes", "نعم") } else { l(s, "No", "لا") };
+    let share = if open.total_uncompressed > 0 && open.total_compressed > 0 { (open.total_compressed as f64 / open.total_uncompressed as f64 * 100.0).min(100.0) } else { 100.0 };
+    let locked = open.entries.iter().filter(|e| e.encrypted).count();
+    let mut stats = div("stats")
+        .child(stat(s.t("Type"), open.format_label.clone()))
+        .child(stat(l(s, "Archive size", "حجم الأرشيف"), size(open.archive_size)))
+        .child(stat(s.t("Files"), open.entry_count.to_string()))
+        .child(stat(l(s, "Files' size", "حجم الملفات"), size(open.total_uncompressed)))
+        .child(stat(s.t("Folders"), open.folder_count.to_string()))
+        .child(stat(l(s, "Locked files", "ملفات مقفلة"), locked.to_string()));
+    if open.volume_count > 1 {
+        stats = stats.child(stat(l(s, "Parts", "الأجزاء"), open.volume_count.to_string()));
+    }
+    if is_rar {
+        stats = stats
+            .child(stat(l(s, "Solid", "مصمت"), yes(d.solid)))
+            .child(stat(l(s, "Recovery record", "سجل استعادة"), yes(d.recovery)))
+            .child(stat(l(s, "Locked against changes", "مقفل ضد التعديل"), yes(d.locked)));
+    }
+    let can = s.can_comment();
+    let edit = app.clone();
+    // As a browser builds it: a last line without letters needs one more to be seen.
+    let inner = if comment.is_empty() { h("div").attr("pseudo", "-webkit-input-placeholder").text(if can { l(s, "No comment yet. Write one here.", "لا يوجد تعليق بعد. اكتبه هنا.") } else { l(s, "No comment", "لا يوجد تعليق") }) } else { flixui::dom::text(comment) };
+    let area = h("textarea")
+        .class("note")
+        .class_if("rtlt", if comment.is_empty() { s.rtl() } else { starts_rtl(comment) })
+        .attr_if("readonly", "", !can)
+        .attr("maxlength", "15000")
+        .child(h("div").attr("pseudo", "-internal-inner-editor").child(inner))
+        .on_edit(move |v| edit.act(|s| if let Some(Sheet::Info { comment, .. }) = &mut s.sheet { *comment = v.to_owned() }));
+    let changed = comment.trim_end() != d.comment.trim_end();
+    let rar = is_rar && can;
+    let tools = can.then(|| {
+        div("row2")
+            .child(button(app, l(s, "Comment from a file...", "تعليق من ملف..."), "small", |a| a.load_comment()))
+            .child_if((rar && !d.recovery).then(|| button(app, l(s, "Add a recovery record", "إضافة سجل استعادة"), "small", |a| a.protect())))
+            .child_if(rar.then(|| button(app, if sure { l(s, "Lock for good?", "تأكيد القفل نهائيًا؟") } else { l(s, "Lock", "قفل الأرشيف") }, "small", |a| a.lock()).class_if("warn", sure)))
+    });
+    div("sheet wide")
+        .child(div("top").child(words("h2", "one", ltr(state::file_name(&open.archive_path)))).child(words("b", "", format!("{share:.0}%"))))
+        .child(div("meter").attr("title", l(s, "The archive's size against that of its files", "حجم الأرشيف مقارنة بحجم ملفاته")).child(h("i").var("width", format!("{share:.1}%"))))
+        .child(stats.class("three"))
+        .child(words("span", "sub", l(s, "Comment", "التعليق")))
+        .child(area)
+        .child_if(tools)
+        .child_if(sure.then(|| words("p", "bad", l(s, "A locked archive can never be changed again. Press once more to lock it.", "الأرشيف المقفل لا يمكن تعديله أبدًا بعد ذلك. اضغط مرة أخرى لقفله."))))
+        .child(div("actions").child_if((can && changed).then(|| button(app, l(s, "Save the comment", "حفظ التعليق"), "primary", |a| a.save_comment()))).child(close(app, s.t("Close"))))
+}
+
 /// What is asked or told over the window.
 fn sheet(app: &Rc<App>, s: &State) -> Option<El> {
     if let Some(job) = &s.job {
@@ -854,6 +1083,7 @@ fn sheet(app: &Rc<App>, s: &State) -> Option<El> {
                 })
             })))
             .child(div("actions").child(close(app, s.t("Close")).class("primary"))),
+        Sheet::Info { comment, sure } => info_card(app, s, comment, *sure),
         Sheet::Doubt(_, _, doubt) => doubt_card(app, s, doubt),
         Sheet::Replace(_, output) => div("sheet")
             .child(words("h2", "", l(s, "An archive with parts of this name is there", "يوجد أرشيف مقسّم بهذا الاسم")))

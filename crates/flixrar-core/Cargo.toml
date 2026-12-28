@@ -27,6 +27,7 @@ chardetng.workspace = true
 lzma-rust2.workspace = true
 bzip2.workspace = true
 lzxd.workspace = true
+delharc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Globalization"] }

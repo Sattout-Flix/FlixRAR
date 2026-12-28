@@ -92,6 +92,9 @@ pub fn create_rar(rar: &Path, opts: &CreateOptions, extra: Extra, cancel: &Cance
     if extra.sfx {
         args.push("-sfx".into());
     }
+    if opts.threads > 0 {
+        args.push(format!("-mt{}", opts.threads).into());
+    }
     if let Some(size) = opts.volume_size {
         args.push(format!("-v{size}b").into());
     }
@@ -300,11 +303,27 @@ pub fn change_rar(rar: &Path, archive: &Path, changes: &Changes, password: Optio
         if !copy.is_file() {
             return Err(FlixRarError::InvalidInput("the archive would be empty".to_owned()));
         }
-        if has_recovery(rar, archive, password) {
-            let mut args: Vec<std::ffi::OsString> = vec!["rr3p".into(), "-y".into()];
+        let whole = |first: Vec<std::ffi::OsString>| {
+            let mut args = first;
+            args.push("-y".into());
             args.extend(lock.clone());
             args.extend(["--".into(), copy.clone().into_os_string()]);
-            run_rar(rar, &args, cancel, &told)?;
+            run_rar(rar, &args, cancel, &told)
+        };
+        if let Some(comment) = &changes.comment {
+            let file = staging.join("comment.txt");
+            let text = comment.replace('\n', "\r\n");
+            std::fs::write(&file, [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect::<Vec<u8>>())?;
+            let mut from = std::ffi::OsString::from("-z");
+            from.push(file);
+            whole(vec!["c".into(), "-scuc".into(), from])?;
+        }
+        let protect = changes.protect || has_recovery(rar, archive, password);
+        // Locking comes last, as nothing can be changed after it, and drops the record unless told.
+        if changes.lock {
+            whole(["k", "-rr3p"].iter().take(1 + usize::from(protect)).map(Into::into).collect())?;
+        } else if protect {
+            whole(vec!["rr3p".into()])?;
         }
         cancel.check()?;
         keep_mark(archive, &copy);
@@ -358,6 +377,106 @@ pub fn repair_rar(rar: &Path, archive: &Path, cancel: &CancelToken, told: impl F
     let result = run();
     let _ = std::fs::remove_dir_all(&staging);
     result
+}
+
+/// What Windows' own virus scanner says of an archive.
+#[derive(Debug, PartialEq)]
+pub enum Scan {
+    Clean,
+    Found(Vec<String>),
+    /// It is not there, or another one is used in its place.
+    Unavailable,
+}
+
+/// The newest scanner of Microsoft Defender.
+fn defender() -> Option<PathBuf> {
+    let updated = std::env::var_os("ProgramData").and_then(|d| {
+        let all = std::fs::read_dir(PathBuf::from(d).join(r"Microsoft\Windows Defender\Platform")).ok()?;
+        // "4.18.26110.10-0": by its numbers, not its letters.
+        let number = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().split(['.', '-']).map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+        all.flatten().filter_map(|e| Some((number(&e.path())?, e.path().join("MpCmdRun.exe")))).filter(|(_, p)| p.is_file()).max().map(|(_, p)| p)
+    });
+    updated.or_else(|| std::env::var_os("ProgramFiles").map(|d| PathBuf::from(d).join(r"Windows Defender\MpCmdRun.exe")).filter(|p| p.is_file()))
+}
+
+/// Has the archive, and all its parts, looked through. Nothing is taken away or changed.
+pub fn scan(archive: &Path, cancel: &CancelToken) -> Result<Scan, FlixRarError> {
+    let Some(scanner) = defender() else { return Ok(Scan::Unavailable) };
+    let parts = flixrar_core::resolve_volume_set(archive).map(|set| set.volumes).unwrap_or_else(|_| vec![archive.to_path_buf()]);
+    let mut found = Vec::new();
+    for part in parts {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new(&scanner)
+            .args(["-Scan", "-ScanType", "3", "-DisableRemediation", "-File"])
+            .arg(full(&part))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(NO_WINDOW)
+            .spawn()?;
+        let out = child.stdout.take();
+        let said = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = out.map(|mut o| o.read_to_end(&mut text));
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        let status = loop {
+            if cancel.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(FlixRarError::Cancelled);
+            }
+            match child.try_wait()? {
+                Some(status) => break status,
+                None => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        };
+        match scan_said(status.code(), &said.join().unwrap_or_default()) {
+            Scan::Clean => {}
+            Scan::Found(names) => found.extend(names),
+            Scan::Unavailable => return Ok(Scan::Unavailable),
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(if found.is_empty() { Scan::Clean } else { Scan::Found(found) })
+}
+
+/// It ends with 2 both when it found something and when it could not look.
+fn scan_said(code: Option<i32>, text: &str) -> Scan {
+    let names: Vec<String> = text.lines().filter_map(|l| l.trim_start().strip_prefix("Threat ")?.trim_start().strip_prefix(':').map(|n| n.trim().to_owned())).collect();
+    match code {
+        _ if !names.is_empty() => Scan::Found(names),
+        Some(0) => Scan::Clean,
+        _ => Scan::Unavailable,
+    }
+}
+
+/// While something is worked on, other programs may go first.
+pub fn go_calmly(calm: bool) {
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+    // SAFETY: the handle stands for this process and needs no closing.
+    unsafe { SetPriorityClass(GetCurrentProcess(), if calm { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) };
+}
+
+/// Copies files into a folder as Explorer does: Windows shows how far it is, and asks about
+/// those that are there. In the folder they are from, the copies get names of their own.
+pub fn copy_into(paths: &[PathBuf], dir: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{FO_COPY, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, SHFILEOPSTRUCTW, SHFileOperationW};
+    let mut from: Vec<u16> = paths.iter().flat_map(|p| PathBuf::from(full(p)).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>()).collect();
+    from.push(0);
+    let to: Vec<u16> = PathBuf::from(full(dir)).as_os_str().encode_wide().chain([0, 0]).collect();
+    let same = paths.iter().any(|p| p.parent() == Some(dir));
+    // SAFETY: all zero is an empty request; both lists end in two zeros and outlive the call.
+    unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_COPY;
+        op.pFrom = from.as_ptr();
+        op.pTo = to.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | if same { FOF_RENAMEONCOLLISION } else { 0 }) as u16;
+        SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
+    }
 }
 
 /// Puts files in the Recycle Bin. False when some are still there.
@@ -453,6 +572,16 @@ mod tests {
         go(Changes { delete: vec!["-b @c.txt".into(), "صور/new.txt".into()], ..Changes::default() });
         assert_eq!(files(&output), ["صور/ب.txt"]);
 
+        let about = || flixrar_core::archive_details(&output).unwrap();
+        go(Changes { comment: Some("سطر أول\nline two".into()), ..Changes::default() });
+        assert_eq!((about().comment.as_str(), about().recovery, about().locked), ("سطر أول\nline two", true, false));
+        go(Changes { comment: Some(String::new()), protect: true, ..Changes::default() });
+        assert_eq!((about().comment.as_str(), about().recovery), ("", true));
+        std::fs::copy(&output, dir.join("open.rar")).unwrap();
+        go(Changes { comment: Some("last".into()), lock: true, ..Changes::default() });
+        assert_eq!((about().comment.as_str(), about().recovery, about().locked), ("last", true, true));
+        std::fs::rename(dir.join("open.rar"), &output).unwrap();
+
         let mut bytes = std::fs::read(&output).unwrap();
         let mid = bytes.windows(3).position(|w| w == b"one").unwrap();
         bytes[mid] ^= 0xFF;
@@ -467,6 +596,27 @@ mod tests {
         create_rar(&rar, &exe, Extra { recovery: false, sfx: true }, &none, |_| {}).unwrap();
         assert_eq!(&std::fs::read(dir.join("self.exe")).unwrap()[..2], b"MZ");
         assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".flixrar")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_scanner_says_is_understood() {
+        let found = "Scan starting...\r\nScan finished.\r\nScanning C:\\a.zip found 1 threats.\r\n\r\n<====LIST OF DETECTED THREATS====>\r\n---- Threat information ----\r\nThreat                  : Virus:DOS/EICAR_Test_File\r\nResources               : 1 total\r\n";
+        assert_eq!(scan_said(Some(2), found), Scan::Found(vec!["Virus:DOS/EICAR_Test_File".into()]));
+        assert_eq!(scan_said(Some(0), "Scanning C:\\a.zip found no threats."), Scan::Clean);
+        assert_eq!(scan_said(Some(2), "CmdTool: Failed with hr = 0x800106ba."), Scan::Unavailable);
+    }
+
+    #[test]
+    fn files_are_copied_into_a_folder() {
+        let dir = std::env::temp_dir().join(format!("flixrar-نسخ-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        assert!(copy_into(&[dir.join("a.txt")], &dir.join("to")));
+        assert_eq!(std::fs::read(dir.join("to/a.txt")).unwrap(), b"x");
+        assert!(copy_into(&[dir.join("a.txt")], &dir));
+        // Beside it, under another name.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

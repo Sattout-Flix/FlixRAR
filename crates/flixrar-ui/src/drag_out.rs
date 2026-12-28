@@ -394,6 +394,7 @@ unsafe extern "system" {
 
 #[link(name = "shell32")]
 unsafe extern "system" {
+    fn DragQueryFileW(drop: *mut c_void, file: u32, name: *mut u16, room: u32) -> u32;
     fn SHCreateStdEnumFmtEtc(count: u32, formats: *const FormatEtc, out: *mut *mut c_void) -> HResult;
 }
 
@@ -403,6 +404,7 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
     fn CloseClipboard() -> i32;
+    fn GetClipboardData(format: u32) -> *mut c_void;
 }
 
 #[link(name = "kernel32")]
@@ -492,6 +494,29 @@ fn hglobal_from_bytes(data: &[u8]) -> HGlobal {
     }
 }
 
+/// The files on the clipboard, as Ctrl+C in Explorer puts them there.
+pub fn pasted_files() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut all = Vec::new();
+    // SAFETY: the list belongs to the clipboard, and is only read while that is open. Each name
+    // is given as many letters as it was said to have, and the zero after them.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return all;
+        }
+        let list = GetClipboardData(u32::from(CF_HDROP));
+        if !list.is_null() {
+            for n in 0..DragQueryFileW(list, u32::MAX, std::ptr::null_mut(), 0) {
+                let mut name = vec![0u16; DragQueryFileW(list, n, std::ptr::null_mut(), 0) as usize + 1];
+                let len = DragQueryFileW(list, n, name.as_mut_ptr(), name.len() as u32) as usize;
+                all.push(std::ffi::OsString::from_wide(&name[..len.min(name.len())]).into());
+            }
+        }
+        CloseClipboard();
+    }
+    all
+}
+
 /// Puts the files on the clipboard as CF_HDROP, so Ctrl+V works in Explorer.
 pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     let bytes = make_hdrop(paths)?;
@@ -567,6 +592,35 @@ pub fn do_drag(paths: &[PathBuf]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK, make_hdrop, query_continue_result};
+
+    /// In a process of its own, with a clipboard of its own: the user's is left alone.
+    #[test]
+    fn copied_files_can_be_pasted() {
+        const INSIDE: &str = "FLIXRAR_CLIPBOARD_TEST";
+        if std::env::var_os(INSIDE).is_none() {
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["drag_out::tests::copied_files_can_be_pasted", "--exact", "--test-threads=1"])
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+            return;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const u8) -> *mut u8;
+            fn SetProcessWindowStation(station: *mut u8) -> i32;
+        }
+        // SAFETY: the station is one that no program of the user has, and this process has no window.
+        unsafe {
+            let station = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(!station.is_null() && SetProcessWindowStation(station) != 0);
+        }
+        // Windows keeps what an earlier run left there: the names are new each time.
+        let files = [std::path::PathBuf::from(format!(r"C:\Temp\صور\أ{}.txt", std::process::id())), std::path::PathBuf::from(r"C:\b c.zip")];
+        super::copy_files(&files).unwrap();
+        assert_eq!(super::pasted_files(), files);
+    }
 
     #[test]
     fn escape_cancels_drag() {

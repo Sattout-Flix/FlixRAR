@@ -195,7 +195,7 @@ fn checksum(data: &[u8]) -> u32 {
     words.fold(tail, |sum, w| sum ^ u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
 }
 
-fn dos_time(date: u16, time: u16) -> Option<String> {
+pub(super) fn dos_time(date: u16, time: u16) -> Option<String> {
     let (date, time) = (u32::from(date), u32::from(time));
     let day = chrono::NaiveDate::from_ymd_opt(1980 + (date >> 9) as i32, (date >> 5) & 0x0F, date & 0x1F)?;
     let at = day.and_hms_opt(time >> 11, (time >> 5) & 0x3F, (time & 0x1F) * 2)?;
@@ -204,7 +204,7 @@ fn dos_time(date: u16, time: u16) -> Option<String> {
 
 /// Decodes the names. Those without the UTF-8 mark are in the code page of the system that made
 /// the cabinet, which it does not name, so they are judged together.
-fn decode_names(raw: Vec<(Vec<u8>, bool)>) -> Vec<String> {
+pub(crate) fn decode_names(raw: Vec<(Vec<u8>, bool)>) -> Vec<String> {
     let unmarked: Vec<Vec<u8>> =
         raw.iter().filter(|(name, utf8)| !utf8 && !name.is_ascii()).map(|(name, _)| name.clone()).collect();
     let encoding = detect_encoding(&unmarked);

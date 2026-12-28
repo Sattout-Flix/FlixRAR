@@ -7,7 +7,7 @@
 
 <div align="center">
 
-| 14 formats | Windows 10 and 11 | AES-256 | No ads |
+| 21 formats | Windows 10 and 11 | AES-256 | No ads |
 |:---:|:---:|:---:|:---:|
 | ZIP, RAR, 7Z, ISO and more | right-click menus on both | ZIP and 7Z with a password | no account, nothing collected |
 
@@ -37,12 +37,13 @@ On Windows 11 the setup adds FlixRAR to the main menu, which asks for administra
 
 | Format | Open and extract | Create | Password |
 |---|:---:|:---:|:---:|
-| ZIP | Yes | Yes | Create and open |
+| ZIP, ZIPX | Yes | Yes | Create and open |
 | 7Z | Yes | Yes | Create and open |
 | RAR | Yes | Only with WinRAR installed | Open |
 | TAR, TAR.GZ, TAR.ZST | Yes | Yes | |
 | TAR.XZ, TAR.BZ2, CAB | Yes | No | |
 | GZ, ZST, XZ, BZ2 | Yes | No | |
+| ARJ, LZH, UUE, LZ, TAR.LZ, Z, TAR.Z | Yes | No | |
 | ISO (UDF, Joliet, ISO 9660) | Yes | No | |
 
 RAR is a proprietary format and FlixRAR cannot create it by itself. If WinRAR is installed, FlixRAR finds its `Rar.exe` by itself, and can then also add a recovery record, make self-extracting files and repair damaged RAR archives.
@@ -50,9 +51,12 @@ RAR is a proprietary format and FlixRAR cannot create it by itself. If WinRAR is
 ## Features
 
 - **Opens your archives** on a double press, and gives them its icon. Setup and *Settings* have a switch for it.
+- **Your choice in *Settings***: every file type it opens, every line of the right-click menu, the shortcuts, and the usual format, compression and folders.
 - **Browse your computer** in the same window: folders, drives and the archives in them.
 - **Open a file from inside** an archive without extracting it, with a preview of text and pictures beside the list.
 - **Change archives**: add, rename and delete files in them, or convert them to another format.
+- **Details and comments**: read or write an archive's comment, and see its size, parts and protection.
+- **Virus scan** of an archive with the Microsoft Defender on your computer, and file types you can keep from being extracted.
 - **Smart extract** makes a folder only when it is needed.
 - **Never replaces a file without asking**, and then only by a whole one: a cancel or a damaged archive leaves the old file as it was.
 - **Image viewer** for pictures inside an archive, without extracting.

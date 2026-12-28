@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0
+
+### العربية
+- الإعدادات صارت في أقسام: عام، والتكامل، والاستخراج، والضغط
+- التكامل: اختر كل نوع ملف يفتحه FlixRAR، وأضف أنواعًا أخرى، وتحكم بكل سطر في قائمة الزر الأيمن، وبالاختصارات
+- صيغ جديدة: ARJ وLZH وLZ وZ وUUE، وملفات ZIPX وZIP الأحدث
+- معلومات الأرشيف وتعليقه: اقرأ التعليق أو اكتبه، وأضف سجل استعادة إلى ملف RAR أو اقفله
+- فحص الأرشيف من الفيروسات عبر Microsoft Defender
+- عدم استخراج أنواع تختارها، مثل البرامج
+- آخر الأرشيفات المفتوحة، والبدء من آخر مجلد، ومجلدات افتراضية للاستخراج والحفظ
+- النوع والضغط المعتادان، وعدد أنوية المعالج، وأولوية البرامج الأخرى
+- النسخ واللصق، والبحث بـ Ctrl+F، وعكس التحديد بـ Ctrl+Shift+A
+- تقدّم العمل يظهر على أيقونة البرنامج في شريط المهام
+
+### English
+- Settings now come in sections: General, Integration, Extracting and Compressing
+- Integration: choose every file type FlixRAR opens, add types of your own, and turn each line of the right-click menu and the shortcuts on or off
+- New formats: ARJ, LZH, LZ, Z and UUE, and ZIPX and newer ZIP files
+- Archive details and comments: read or write the comment, and add a recovery record to a RAR archive or lock it
+- Scan an archive for viruses with Microsoft Defender
+- Leave out file types you choose when extracting, such as programs
+- Recent archives, starting at the last folder, and default folders for extracting and saving
+- The usual format and compression, the processor cores used, and other programs first
+- Copy and paste, search with Ctrl+F, and invert the selection with Ctrl+Shift+A
+- Progress shows on the program's taskbar button
+
 ## 1.0.1
 
 ### العربية

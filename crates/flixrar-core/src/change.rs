@@ -31,6 +31,11 @@ pub struct Changes {
     pub add: Vec<PathBuf>,
     /// The folder of the archive that `add` goes into; empty for the top.
     pub into: String,
+    /// A new comment; empty takes the old one away.
+    pub comment: Option<String>,
+    /// Only for a .rar: room to repair it, and no more changes after this one.
+    pub protect: bool,
+    pub lock: bool,
 }
 
 impl Changes {
@@ -69,6 +74,9 @@ pub fn change_archive(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, FlixRarError> {
     cancel.check()?;
+    if changes.comment.as_ref().is_some_and(|c| c.len() > 32_000) {
+        return Err(FlixRarError::InvalidInput("the comment is too long".to_owned()));
+    }
     let listing = list_archive_with(archive, password, encoding)?;
     if !can_change(listing.format) {
         return Err(FlixRarError::UnsupportedFormat(format!("{} archives cannot be changed", listing.format.label())));
@@ -144,7 +152,7 @@ fn change_zip(
     let mut kept = 0;
     {
         let mut writer = ZipWriter::new(BufWriter::new(temp.as_file_mut()));
-        writer.set_raw_comment(source.comment().into())?;
+        writer.set_raw_comment(changes.comment.as_ref().map_or_else(|| source.comment().into(), |c| c.replace('\n', "\r\n").into_bytes().into()))?;
         for (i, name) in names.iter().enumerate() {
             cancel.check()?;
             let slash = if name.ends_with(['/', '\\']) { "/" } else { "" };
@@ -405,6 +413,23 @@ mod tests {
             // Nothing of the work is left beside it.
             assert!(fs::read_dir(dir.path()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".flixrar")));
         }
+    }
+
+    #[test]
+    fn a_comment_is_written_kept_and_taken_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = archive(dir.path(), ArchiveFormat::Zip, None);
+        let comment = || crate::archive_details(&path).unwrap().comment;
+        assert_eq!(comment(), "");
+        change(&path, Changes { comment: Some("سطر أول\nline two".into()), ..Changes::default() }, None).unwrap();
+        assert_eq!(comment(), "سطر أول\nline two");
+        assert_eq!(files(&path, None).len(), 3);
+        change(&path, Changes { delete: vec!["a.txt".into()], ..Changes::default() }, None).unwrap();
+        assert_eq!(comment(), "سطر أول\nline two");
+        let long = Changes { comment: Some("x".repeat(32_001)), ..Changes::default() };
+        assert!(matches!(change(&path, long, None), Err(FlixRarError::InvalidInput(_))));
+        change(&path, Changes { comment: Some(String::new()), ..Changes::default() }, None).unwrap();
+        assert_eq!(comment(), "");
     }
 
     #[test]

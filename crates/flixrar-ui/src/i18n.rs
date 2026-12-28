@@ -2253,6 +2253,7 @@ static AR: &[(&str, &str)] = &[
     ("Password (optional):", "كلمة المرور (اختيارية):"),
     ("Select Folder to Compress", "اختر مجلداً لضغطه"),
     ("Select Extract Folder", "اختر مجلد الاستخراج"),
+    ("Select Folder", "اختر مجلدًا"),
     ("Color theme:", "المظهر:"),
     ("Dark", "داكن"),
     ("Light", "فاتح"),

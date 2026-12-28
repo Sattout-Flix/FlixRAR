@@ -20,9 +20,12 @@ mod browse;
 mod launch;
 mod rows;
 mod settings;
+#[allow(dead_code)]
+mod shortcuts;
 #[cfg(feature = "setup")]
 mod setup;
 mod state;
+mod taskbar;
 mod view;
 mod work;
 
