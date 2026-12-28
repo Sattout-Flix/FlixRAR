@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -150,6 +150,43 @@ fn update_folder() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// Writes what is downloaded, and gives its SHA-256. The file is closed when this returns:
+/// Windows starts no program that is still open for writing.
+fn save(reader: &mut dyn Read, dest: &Path, progress: &dyn Fn(u64)) -> Result<String, String> {
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("cannot create the update file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut done = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("update download failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| format!("cannot write the update file: {e}"))?;
+        hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done);
+    }
+    file.sync_all().map_err(|e| format!("cannot write the update file: {e}"))?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Starts a program that was just written. An antivirus may be reading it still: that is waited for.
+#[cfg(windows)]
+pub fn start(command: &mut Command) -> std::io::Result<std::process::Child> {
+    const IN_USE: i32 = 32;
+    let mut tries = 40;
+    loop {
+        match command.spawn() {
+            Err(e) if e.raw_os_error() == Some(IN_USE) && tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Downloads the installer with a normal HTTPS request (no PowerShell), checks
 /// its SHA-256 against the published list, and starts it with its normal window.
 #[cfg(windows)]
@@ -188,31 +225,7 @@ pub fn download_and_launch_installer(
         .call()
         .map_err(|e| format!("update download failed: {e}"))?;
 
-    let mut reader = resp.into_reader();
-    let mut file = std::fs::File::create(&dest)
-        .map_err(|e| format!("cannot create the update file: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut done = 0u64;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("update download failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("cannot write the update file: {e}"))?;
-        hasher.update(&buf[..n]);
-        done += n as u64;
-        progress(done);
-    }
-    file.flush()
-        .map_err(|e| format!("cannot write the update file: {e}"))?;
-    if !dest.is_file() {
-        return Err("update download failed: the file is missing".to_owned());
-    }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = save(&mut resp.into_reader(), &dest, progress)?;
 
     // Check the file against the published SHA-256 before it runs.
     if let Some(url) = checksums_url {
@@ -234,10 +247,7 @@ pub fn download_and_launch_installer(
     }
 
     // The setup shows its window, installs over this copy and opens FlixRAR again.
-    Command::new(&dest)
-        .arg("/update")
-        .spawn()
-        .map_err(|e| format!("cannot start the installer: {e}"))?;
+    start(Command::new(&dest).arg("/update")).map_err(|e| format!("cannot start the installer: {e}"))?;
     Ok(dest)
 }
 
@@ -276,6 +286,29 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(find_checksum(list, "missing.exe"), None);
+    }
+
+    /// What is downloaded starts at once, and also when another program holds it for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_downloaded_can_be_started() {
+        let folder = std::env::temp_dir().join(format!("flixrar-start-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let made = folder.join("setup.exe");
+        let real = std::fs::read(r"C:\Windows\System32\where.exe").unwrap();
+        let hash = save(&mut real.as_slice(), &made, &|_| {}).unwrap();
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&real)));
+        Command::new(&made).arg("/?").stdout(std::process::Stdio::null()).spawn().unwrap().wait().unwrap();
+
+        let held = std::fs::OpenOptions::new().append(true).open(&made).unwrap();
+        assert_eq!(Command::new(&made).spawn().unwrap_err().raw_os_error(), Some(32));
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(held);
+        });
+        start(Command::new(&made).arg("/?").stdout(std::process::Stdio::null())).unwrap().wait().unwrap();
+        other.join().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

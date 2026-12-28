@@ -76,6 +76,8 @@ FunctionEnd
 Section "!${APP_NAME}" SecCore
   SectionIn RO
   nsExec::ExecToLog 'taskkill /F /IM "${APP_EXE}"'
+  ; Windows lets go of the files of a program a moment after it ends.
+  Sleep 500
 
   ; An update brings back no shortcut that was taken away.
   StrCpy $R9 "1"

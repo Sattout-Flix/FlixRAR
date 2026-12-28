@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2
+
+### العربية
+- إصلاح التحديث من داخل البرنامج: كان يحمّل الملف ثم لا يستطيع تشغيله
+- من نسخة أقدم: نزّل هذه النسخة مرة واحدة من صفحة الإصدارات، وبعدها يعمل زر التحديث
+
+### English
+- Updating from inside the program works: it downloaded the file but could not start it
+- From an older version, download this one once from the releases page; the update button works from then on
+
 ## 1.1.1
 
 ### العربية

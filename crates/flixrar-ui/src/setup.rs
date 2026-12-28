@@ -98,7 +98,7 @@ fn install(c: &Choices) -> Result<(), String> {
     }
     // NSIS wants /D= last and without quotes, also when the path has spaces.
     command.raw_arg(format!("/D={}", c.dir.display()));
-    let status = command.status();
+    let status = crate::updater::start(&mut command).and_then(|mut p| p.wait());
     let _ = std::fs::remove_file(&payload);
     match status {
         Ok(s) if s.success() => Ok(()),

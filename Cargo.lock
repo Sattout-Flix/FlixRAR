@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "flixrar-cli"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "clap",
  "flixrar-core",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "flixrar-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64",
  "bzip2",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "flixrar-shell"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ar-reshaper",
  "flixrar-core",
