@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1
+
+### العربية
+- كل الأزرار والمفاتيح تعمل من لوحة المفاتيح: Tab للتنقل، وEnter أو المسافة للضغط
+- لا يضيع التعليق الذي كتبته إذا أغلقت النافذة بالخطأ
+- علامة صح واضحة على كل ما هو مفعّل، ونسبة التوفير نفسها في كل مكان
+- كلمات أوضح في الإعدادات والتفاصيل، ومربع التعليق بحجم التعليق
+
+### English
+- Every button and switch works from the keyboard: Tab to move, Enter or Space to press
+- A comment you wrote is no longer lost when the window is closed by mistake
+- A clear check mark on what is turned on, and the same saving shown everywhere
+- Clearer words in Settings and Details, and a comment box as big as the comment
+
 ## 1.1.0
 
 ### العربية

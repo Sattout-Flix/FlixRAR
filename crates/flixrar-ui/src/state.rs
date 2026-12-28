@@ -158,7 +158,7 @@ pub enum Sheet {
     Dropped(Vec<PathBuf>),
     Repair(PathBuf),
     /// All about the open archive; `sure` once it was asked to be locked.
-    Info { comment: String, sure: bool },
+    Info { comment: String, sure: bool, leaving: bool },
 }
 
 pub enum Outcome {
@@ -470,6 +470,12 @@ impl State {
             let format = open.format;
             open.volume_count == 1 && !is_temp(&open.archive_path) && !self.details.as_ref().is_some_and(|d| d.locked) && (flixrar_core::can_change(format) || format == ArchiveFormat::Rar && !self.rar_path.trim().is_empty())
         })
+    }
+
+    /// What is written in the sheet is not in the archive yet.
+    pub fn unsaved(&self) -> bool {
+        let now = self.details.as_ref().map_or("", |d| d.comment.trim_end());
+        matches!(&self.sheet, Some(Sheet::Info { comment, .. }) if self.can_comment() && comment.trim_end() != now)
     }
 
     /// Only these two kinds hold a comment that can be written.
@@ -1513,7 +1519,7 @@ impl App {
     pub fn show_info(&self) {
         self.act(|s| {
             if s.listing.is_some() {
-                s.sheet = Some(Sheet::Info { comment: s.details.as_ref().map(|d| d.comment.clone()).unwrap_or_default(), sure: false });
+                s.sheet = Some(Sheet::Info { comment: s.details.as_ref().map(|d| d.comment.clone()).unwrap_or_default(), sure: false, leaving: false });
             }
         });
     }
@@ -2008,6 +2014,16 @@ impl App {
         };
         if code == 0x1B && !ctrl {
             if sheet {
+                let ask = self.st.borrow().unsaved();
+                match &mut self.st.borrow_mut().sheet {
+                    // Written words do not go at one touch.
+                    Some(Sheet::Info { leaving: leaving @ false, .. }) if ask => {
+                        *leaving = true;
+                        self.dirty.set(true);
+                        return true;
+                    }
+                    _ => {}
+                }
                 if self.st.borrow().job.is_none() {
                     self.dismiss();
                 }

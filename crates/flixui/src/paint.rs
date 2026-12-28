@@ -921,6 +921,14 @@ impl Painter<'_> {
         let item = &self.boxes.items[i];
         let s = self.style(item);
         let mut rects = vec![self.outer(i)];
+        // The ring of the keyboard is drawn around it, and is gone from the style by the time it
+        // has to be wiped away: whatever can have one counts it in.
+        let el = &self.tree.nodes[item.node].el;
+        if !item.anonymous && (s.outline.is_some() || el.get("tabindex").is_some() || matches!(el.tag.as_str(), "button" | "select")) {
+            let (w, _, away) = s.outline.unwrap_or((2.0, Color::default(), 2.0));
+            let reach = ((w + away.max(0.0)) * self.scale).max(4.0 * self.scale);
+            rects[0].outset((reach, reach));
+        }
         if !item.anonymous && s.mask_exclude {
             rects = ring(item, &rects, self.corner(item, s));
         }

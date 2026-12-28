@@ -169,6 +169,9 @@ impl Scene {
         let Some(n) = self.with_focus() else {
             return !alt && self.modal().is_none() && self.key_scrolls(code);
         };
+        // A button that is no real one hears the keyboard only once Tab has come to it: after a
+        // press of the mouse, Enter still belongs to the page.
+        let ringed = self.states.focus_visible;
         let node = &self.tree.nodes[n];
         let (tag, checkbox) = (node.el.tag.clone(), node.el.get("type") == Some("checkbox"));
         match (tag.as_str(), code) {
@@ -186,7 +189,7 @@ impl Scene {
             }
             _ if alt => false,
             // Pressed as the key goes down, clicked as it comes up (key_up).
-            ("button" | "input" | "summary", 0x20) if node.el.range.is_none() => {
+            ("button" | "input" | "summary", 0x20) | ("div", 0x20) if node.el.range.is_none() && (tag != "div" || ringed) => {
                 self.space = Some(node.key);
                 let mut keys = std::collections::HashSet::new();
                 let mut up = Some(n);
@@ -199,6 +202,10 @@ impl Scene {
                 if !self.restyle_flipped(flipped) {
                     self.rebuild();
                 }
+                true
+            }
+            ("div", 0x0D) if ringed => {
+                self.click_on(n);
                 true
             }
             ("button" | "a" | "summary", 0x0D) => {

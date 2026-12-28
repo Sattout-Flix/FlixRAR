@@ -45,6 +45,11 @@ pub fn more(text: &str) -> Vec<String> {
     crate::settings::extensions(text).into_iter().filter(|e| !known(e) && !NEVER.contains(&e.as_str())).map(|e| format!(".{e}")).collect()
 }
 
+/// What was named there and cannot be taken.
+pub fn refused(text: &str) -> Vec<String> {
+    crate::settings::extensions(text).into_iter().filter(|e| NEVER.contains(&e.as_str())).collect()
+}
+
 /// The types FlixRAR is offered for, and those of them it opens.
 struct Wanted {
     offered: Vec<String>,

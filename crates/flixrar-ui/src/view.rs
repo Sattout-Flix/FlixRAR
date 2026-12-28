@@ -342,7 +342,7 @@ fn line(app: &Rc<App>, s: &State, n: usize, row: &Row, inside: bool) -> El {
         .key(row.path.clone())
         .id(&format!("row-{n}"))
         .class_if("sel", s.picked.contains(&row.path))
-        .child(div("pick").on_click(move || check.check(&checked)))
+        .child(pick(s.picked.contains(&row.path)).on_click(move || check.check(&checked)))
         .child(
             div("cells")
                 .on_click(move || press.press(&pressed))
@@ -410,11 +410,7 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child(button(app, label, "primary", |a| a.open_picked()))
                 .children(extract(l(s, "Extract it here", "استخراجه هنا")).map(|b| b.class("plain")));
         }
-        let saved = if open.total_uncompressed > 0 && open.total_compressed > 0 {
-            format!("{:.1}%", (1.0 - open.total_compressed as f64 / open.total_uncompressed as f64).max(0.0) * 100.0)
-        } else {
-            "—".to_owned()
-        };
+        let saved = saved(open).map_or("—".to_owned(), |p| format!("{p:.1}%"));
         let here = if s.picked.is_empty() { s.t("Extract Here") } else { format!("{} ({})", l(s, "Extract selected", "استخراج المحدد"), s.picked.len()) };
         return panel
             .child(img("logo"))
@@ -425,14 +421,12 @@ fn info(app: &Rc<App>, s: &State) -> El {
             .child(stat(s.t("Folders"), open.folder_count.to_string()))
             .child(stat(s.t("Size"), size(open.total_uncompressed)))
             .child(stat(s.t("Packed"), size(open.total_compressed)))
-            .child(stat(s.t("Ratio"), saved))
-            .child(match s.details.as_ref().map(|d| d.comment.trim()).filter(|c| !c.is_empty()) {
-                Some(comment) => note_box(comment),
-                None => div("grow"),
-            })
+            .child(stat(l(s, "Saved", "التوفير"), saved))
+            .children(s.details.as_ref().map(|d| d.comment.trim()).filter(|c| !c.is_empty()).into_iter().flat_map(|c| [words("div", "lately-title", l(s, "Comment", "التعليق")), note_box(c).class("said")]))
+            .child(div("grow"))
             .child(
                 div("pair")
-                    .child(button(app, l(s, "Details", "معلومات"), "small", |a| a.show_info()).attr("title", "Ctrl+I"))
+                    .child(button(app, l(s, "Details", "التفاصيل"), "small", |a| a.show_info()).attr("title", "Ctrl+I"))
                     .child(button(app, l(s, "Virus scan", "فحص فيروسات"), "small", |a| a.scan()).attr("title", "Microsoft Defender")),
             )
             .children(extract(here))
@@ -466,11 +460,11 @@ fn info(app: &Rc<App>, s: &State) -> El {
         (None, 0) => panel
             .child(img("logo"))
             .child(words("h2", "", "FlixRAR"))
-            .child(words("p", "", l(s, "Press an archive twice to open it, choose files to compress them, or drop them here.", "اضغط مرتين على أرشيف لفتحه، أو حدد ملفات لضغطها، أو أفلتها هنا.")))
+            .child(words("p", "", l(s, "Double-click an archive to open it, choose files to compress them, or drop them here.", "اضغط مرتين على أرشيف لفتحه، أو حدد ملفات لضغطها، أو أفلتها هنا.")))
             .child_if((!s.prefs.recent.is_empty()).then(|| words("div", "lately-title", l(s, "Recent", "المفتوحة مؤخرًا"))))
             .children(s.prefs.recent.iter().take(6).map(|p| {
                 let (a, path) = (app.clone(), std::path::PathBuf::from(p));
-                div("lately").attr("title", p.clone()).child(icon(BOX)).child(words("span", "", ltr(state::file_name(&path)))).on_click(move || a.list(path.clone(), true))
+                div("lately").attr("tabindex", "0").attr("title", p.clone()).child(icon(BOX)).child(words("span", "", ltr(state::file_name(&path)))).on_click(move || a.list(path.clone(), true))
             }))
             .child(div("grow"))
             .child(button(app, s.t("Open"), "primary", |a| a.open()))
@@ -486,6 +480,15 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child(compress(n).class("primary"))
         }
     }
+}
+
+fn pick(on: bool) -> El {
+    div("pick").child_if(on.then(|| icon(CHECK)))
+}
+
+/// How much smaller the archive is than its files.
+fn saved(open: &flixrar_core::ArchiveListing) -> Option<f64> {
+    (open.total_uncompressed > 0 && open.total_compressed > 0).then(|| (1.0 - open.total_compressed as f64 / open.total_uncompressed as f64).max(0.0) * 100.0)
 }
 
 /// The first lines of a comment, on the side its letters begin.
@@ -559,7 +562,7 @@ fn card(paths: &str, title: String, note: String, bad: bool) -> El {
 
 fn toggle(app: &Rc<App>, on: bool, f: impl Fn(&Rc<App>, bool) + 'static) -> El {
     let a = app.clone();
-    div("toggle").class_if("on", on).attr("tabindex", "0").child(h("i")).on_click(move || f(&a, !on))
+    div("toggle").key("toggle").class_if("on", on).attr("tabindex", "0").child(h("i")).on_click(move || f(&a, !on))
 }
 
 fn settings_view(app: &Rc<App>, s: &State) -> El {
@@ -597,12 +600,12 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
 
     let theme = div("seg").children([(Theme::System, l(s, "System", "النظام")), (Theme::Light, l(s, "Light", "فاتح")), (Theme::Dark, l(s, "Dark", "داكن"))].map(|(v, label)| {
         let a = app.clone();
-        words("div", "", label).class_if("on", s.theme == v).on_click(move || a.set_theme(v))
+        words("div", "", label).class_if("on", s.theme == v).attr("tabindex", "0").on_click(move || a.set_theme(v))
     }));
 
     let tabs = div("seg tabs").children([(Tab::General, l(s, "General", "عام")), (Tab::Windows, l(s, "Integration", "التكامل")), (Tab::Extract, l(s, "Extracting", "الاستخراج")), (Tab::Compress, l(s, "Compressing", "الضغط"))].map(|(v, label)| {
         let a = app.clone();
-        words("div", "", label).class_if("on", s.tab == v).on_click(move || a.act(|s| s.tab = v))
+        words("div", "", label).class_if("on", s.tab == v).attr("tabindex", "0").on_click(move || a.act(|s| s.tab = v))
     }));
     let page = div("page").key(format!("settings:{}", s.tab as u8)).child(head(s.t("Settings"), l(s, "Everything is saved as soon as you change it.", "كل تغيير يُحفظ فورًا."))).child(tabs);
     match s.tab {
@@ -666,9 +669,9 @@ fn integration(app: &Rc<App>, s: &State, page: El) -> El {
     let (files_note, files_bad) = match () {
         _ if !s.files_error.is_empty() => (s.files_error.clone(), true),
         _ if !s.files_on || s.files_others.is_empty() => (l(s, "On a double press, and with its icon", "بالضغط مرتين، وتأخذ أيقونته"), false),
-        _ => (l(s, "In Windows, another program opens the marked types", "الأنواع المعلّمة بنقطة يفتحها ويندوز ببرنامج آخر"), true),
+        _ => (l(s, "Types with a dot open in another program. To change that, press the button.", "الأنواع ذات النقطة تُفتح ببرنامج آخر. لتغييرها اضغط الزر."), false),
     };
-    let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Choose in Windows", "اختر من ويندوز"), "", |_| file_types::choose_in_windows()));
+    let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Change in Windows", "التغيير من ويندوز"), "", |_| file_types::choose_in_windows()));
     let types = &s.prefs.types;
     let chips = div("chips").children(file_types::GROUPS.iter().map(|(name, exts)| {
         let on = types.iter().any(|t| t == name);
@@ -678,7 +681,7 @@ fn integration(app: &Rc<App>, s: &State, page: El) -> El {
             .class_if("on", on)
             .attr("tabindex", "0")
             .attr("title", exts.join("  "))
-            .child(div("pick"))
+            .child(pick(on))
             .child(words("b", "", *name))
             .child_if(other.then(|| div("spot")))
             .on_click(move || {
@@ -692,18 +695,19 @@ fn integration(app: &Rc<App>, s: &State, page: El) -> El {
     }));
     let (edit, done) = (app.clone(), app.clone());
     let more = field("field long", "text", &s.prefs.more_types, "cbz cbr epub").on_edit(move |v| edit.set("more_types", v, |p| p.more_types = v.to_owned())).on_commit(move |_| done.types_changed());
+    let refused = file_types::refused(&s.prefs.more_types);
     let files = fold(card(BOX, l(s, "Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), files_note, files_bad).child_if(choose).child(toggle(app, s.files_on, |a, on| a.set_files(on)))).child_if(s.files_on.then(|| {
         div("under")
             .child(chips)
             .child(
                 div("row2")
                     .child(button(app, l(s, "All", "الكل"), "small", |a| a.set_types(file_types::GROUPS.iter().map(|g| g.0.to_owned()).collect())))
-                    .child(button(app, l(s, "Usual", "المعتاد"), "small", |a| a.set_types(file_types::usual())))
+                    .child(button(app, l(s, "Recommended", "الموصى بها"), "small", |a| a.set_types(file_types::usual())))
                     .child(button(app, l(s, "None", "لا شيء"), "small", |a| a.set_types(Vec::new())))
-                    .child(div("grow"))
-                    .child(words("span", "", l(s, "More types", "أنواع أخرى")))
+                    .child(words("span", "beside", l(s, "More types", "أنواع أخرى")))
                     .child(more),
             )
+            .child_if((!refused.is_empty()).then(|| words("p", "", trf_os(s.lang, l(s, "Windows needs {}, so it was not added.", "يحتاج ويندوز إلى {}، لذلك لم يُضف.").as_str(), &[&state::isolate(&refused.join(" "))]))))
     }));
 
     let menu_note = if s.menu_error.is_empty() { l(s, "In File Explorer, without administrator rights", "في مستكشف الملفات، دون صلاحيات المسؤول") } else { s.menu_error.clone() };
@@ -720,7 +724,7 @@ fn integration(app: &Rc<App>, s: &State, page: El) -> El {
     ];
     let tick = |label: String, on: bool, f: Box<dyn Fn(&Rc<App>, bool)>| {
         let a = app.clone();
-        div("tick half").class_if("on", on).attr("tabindex", "0").child(div("pick")).child(words("span", "", label)).on_click(move || f(&a, !on))
+        div("tick half").class_if("on", on).attr("tabindex", "0").child(pick(on)).child(words("span", "", label)).on_click(move || f(&a, !on))
     };
     let lines = div("ticks").children(lines.map(|(verb, label)| tick(label, !s.prefs.menu_off.iter().any(|v| v == verb), Box::new(move |a, on| a.set_menu_line(verb, on)))));
     let look = div("ticks line")
@@ -767,8 +771,8 @@ fn compress_tab(app: &Rc<App>, s: &State, page: El) -> El {
         })
     });
     let no_rar = !s.rar_path.trim().is_empty() && !std::path::Path::new(s.rar_path.trim()).is_file();
-    page.child(card(BOX, l(s, "Usual kind", "النوع المعتاد"), l(s, "A new archive begins with it", "يبدأ به كل أرشيف جديد"), false).child(format))
-        .child(card(SWAP, l(s, "Usual compression", "الضغط المعتاد"), l(s, "Max is smaller and slower", "الأقصى أصغر حجمًا وأبطأ"), false).child(level))
+    page.child(card(BOX, l(s, "Default format", "الصيغة الافتراضية"), l(s, "A new archive begins with it", "يبدأ به كل أرشيف جديد"), false).child(format))
+        .child(card(SWAP, l(s, "Default compression", "الضغط الافتراضي"), l(s, "Max is smaller and slower", "الأقصى أصغر حجمًا وأبطأ"), false).child(level))
         .child(folder_card(app, s, l(s, "Folder for new archives", "مجلد الأرشيفات الجديدة"), l(s, "Beside the files that are compressed", "بجانب الملفات المضغوطة"), &s.prefs.save_dir, Folder::Save))
         .child(card(BOLT, l(s, "Processor cores used", "أنوية المعالج المستخدمة"), l(s, "Fewer is slower, and leaves more to other programs", "العدد الأقل أبطأ، ويترك مجالًا للبرامج الأخرى"), false).child(threads))
         .child(card(CLOCK, l(s, "Other programs first", "الأولوية للبرامج الأخرى"), l(s, "FlixRAR works quietly while you use the computer", "يعمل FlixRAR بهدوء بينما تستخدم الجهاز"), false).child(toggle(app, s.prefs.calm, |a, on| a.set("calm", on, |p| p.calm = on))))
@@ -941,7 +945,7 @@ fn new_card(app: &Rc<App>, s: &State, new: &New) -> El {
     let turning = new.convert.is_some();
     let formats = div("seg").children(FORMATS.into_iter().filter(|f| !turning || f.0 != ArchiveFormat::Rar).map(|(format, label)| {
         let a = app.clone();
-        words("div", "", label).class_if("on", new.format == format).on_click(move || put(&a, |new| new.format = format))
+        words("div", "", label).class_if("on", new.format == format).attr("tabindex", "0").on_click(move || put(&a, |new| new.format = format))
     }));
     let levels = [(CompressionLevel::Store, "Store"), (CompressionLevel::Fast, "Fast"), (CompressionLevel::Normal, "Normal"), (CompressionLevel::Maximum, "Max")];
     let a = app.clone();
@@ -976,7 +980,7 @@ fn new_card(app: &Rc<App>, s: &State, new: &New) -> El {
     };
     let tick = |label: String, on: bool, f: fn(&mut New)| {
         let a = app.clone();
-        div("tick").class_if("on", on).child(div("pick")).child(words("span", "", label)).on_click(move || put(&a, f))
+        div("tick").class_if("on", on).attr("tabindex", "0").child(pick(on)).child(words("span", "", label)).on_click(move || put(&a, f))
     };
     let is_rar = new.format == ArchiveFormat::Rar;
     let ticks = div("ticks")
@@ -1015,12 +1019,12 @@ fn select(now: String, all: impl Iterator<Item = (String, String, bool)>) -> El 
 }
 
 /// All about the open archive, and what can be done with it as a whole.
-fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool) -> El {
+fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool, leaving: bool) -> El {
     let Some(open) = &s.listing else { return div("sheet") };
     let d = s.details.clone().unwrap_or_default();
     let is_rar = open.format == ArchiveFormat::Rar;
     let yes = |on: bool| if on { l(s, "Yes", "نعم") } else { l(s, "No", "لا") };
-    let share = if open.total_uncompressed > 0 && open.total_compressed > 0 { (open.total_compressed as f64 / open.total_uncompressed as f64 * 100.0).min(100.0) } else { 100.0 };
+    let saved = saved(open);
     let locked = open.entries.iter().filter(|e| e.encrypted).count();
     let mut stats = div("stats")
         .child(stat(s.t("Type"), open.format_label.clone()))
@@ -1028,13 +1032,13 @@ fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool) -> El {
         .child(stat(s.t("Files"), open.entry_count.to_string()))
         .child(stat(l(s, "Files' size", "حجم الملفات"), size(open.total_uncompressed)))
         .child(stat(s.t("Folders"), open.folder_count.to_string()))
-        .child(stat(l(s, "Locked files", "ملفات مقفلة"), locked.to_string()));
+        .child(stat(l(s, "Files with a password", "ملفات بكلمة مرور"), locked.to_string()));
     if open.volume_count > 1 {
         stats = stats.child(stat(l(s, "Parts", "الأجزاء"), open.volume_count.to_string()));
     }
     if is_rar {
         stats = stats
-            .child(stat(l(s, "Solid", "مصمت"), yes(d.solid)))
+            .child(stat(l(s, "Solid", "ضغط متصل"), yes(d.solid)))
             .child(stat(l(s, "Recovery record", "سجل استعادة"), yes(d.recovery)))
             .child(stat(l(s, "Locked against changes", "مقفل ضد التعديل"), yes(d.locked)));
     }
@@ -1049,7 +1053,7 @@ fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool) -> El {
         .attr("maxlength", "15000")
         .child(h("div").attr("pseudo", "-internal-inner-editor").child(inner))
         .on_edit(move |v| edit.act(|s| if let Some(Sheet::Info { comment, .. }) = &mut s.sheet { *comment = v.to_owned() }));
-    let changed = comment.trim_end() != d.comment.trim_end();
+    let changed = s.unsaved();
     let rar = is_rar && can;
     let tools = can.then(|| {
         div("row2")
@@ -1058,14 +1062,15 @@ fn info_card(app: &Rc<App>, s: &State, comment: &str, sure: bool) -> El {
             .child_if(rar.then(|| button(app, if sure { l(s, "Lock for good?", "تأكيد القفل نهائيًا؟") } else { l(s, "Lock", "قفل الأرشيف") }, "small", |a| a.lock()).class_if("warn", sure)))
     });
     div("sheet wide")
-        .child(div("top").child(words("h2", "one", ltr(state::file_name(&open.archive_path)))).child(words("b", "", format!("{share:.0}%"))))
-        .child(div("meter").attr("title", l(s, "The archive's size against that of its files", "حجم الأرشيف مقارنة بحجم ملفاته")).child(h("i").var("width", format!("{share:.1}%"))))
+        .child(div("top").child(words("h2", "one", ltr(state::file_name(&open.archive_path)))).child_if(saved.map(|p| words("b", "", format!("{} {}", l(s, "Saved", "التوفير"), ltr(format!("{p:.1}%")))))))
+        .child_if(saved.map(|p| div("meter").child(h("i").var("width", format!("{p:.1}%")))))
         .child(stats.class("three"))
         .child(words("span", "sub", l(s, "Comment", "التعليق")))
         .child(area)
         .child_if(tools)
+        .child_if((leaving && changed).then(|| words("p", "bad", l(s, "The comment is not saved. Press Esc again to leave without it.", "التعليق غير محفوظ. اضغط Esc مرة أخرى للإغلاق دون حفظ."))))
         .child_if(sure.then(|| words("p", "bad", l(s, "A locked archive can never be changed again. Press once more to lock it.", "الأرشيف المقفل لا يمكن تعديله أبدًا بعد ذلك. اضغط مرة أخرى لقفله."))))
-        .child(div("actions").child_if((can && changed).then(|| button(app, l(s, "Save the comment", "حفظ التعليق"), "primary", |a| a.save_comment()))).child(close(app, s.t("Close"))))
+        .child(div("actions").child_if((can && changed).then(|| button(app, l(s, "Save the comment", "حفظ التعليق"), "primary", |a| a.save_comment()))).child(close(app, if changed { l(s, "Close without saving", "إغلاق دون حفظ") } else { s.t("Close") })))
 }
 
 /// What is asked or told over the window.
@@ -1083,7 +1088,7 @@ fn sheet(app: &Rc<App>, s: &State) -> Option<El> {
                 })
             })))
             .child(div("actions").child(close(app, s.t("Close")).class("primary"))),
-        Sheet::Info { comment, sure } => info_card(app, s, comment, *sure),
+        Sheet::Info { comment, sure, leaving } => info_card(app, s, comment, *sure, *leaving),
         Sheet::Doubt(_, _, doubt) => doubt_card(app, s, doubt),
         Sheet::Replace(_, output) => div("sheet")
             .child(words("h2", "", l(s, "An archive with parts of this name is there", "يوجد أرشيف مقسّم بهذا الاسم")))
