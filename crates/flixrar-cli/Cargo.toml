@@ -1,0 +1,16 @@
+[package]
+name = "flixrar-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "flixrar"
+path = "src/main.rs"
+
+[dependencies]
+flixrar-core = { path = "../flixrar-core" }
+clap.workspace = true
+serde_json.workspace = true

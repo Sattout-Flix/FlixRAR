@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+ xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+ xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+ IgnorableNamespaces="uap uap10 rescap desktop4 desktop5 com">
+  <Identity Name="FlixRAR.ShellExtension" Publisher="CN=Flix, OID.2.25.311729368913984317654407730594956997722=1" ProcessorArchitecture="x64" Version="1.0.0.0"/>
+  <Properties>
+    <DisplayName>FlixRAR</DisplayName>
+    <PublisherDisplayName>Flix</PublisherDisplayName>
+    <Logo>FlixRAR.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources><Resource Language="en-US"/></Resources>
+  <Applications>
+    <Application Id="FlixRAR" Executable="flixrar-desktop.exe" EntryPoint="Windows.FullTrustApplication" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements AppListEntry="none" DisplayName="FlixRAR" Description="FlixRAR" BackgroundColor="transparent" Square150x150Logo="FlixRAR.png" Square44x44Logo="FlixRAR.png"/>
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="FlixRAR">
+              <com:Class Id="6f1b7a53-3c4d-4e8f-9a21-5b7c0d9e4f11" Path="flixrar_shell.dll" ThreadingModel="STA"/>
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="FlixRARMenu" Clsid="6f1b7a53-3c4d-4e8f-9a21-5b7c0d9e4f11"/>
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="FlixRARMenu" Clsid="6f1b7a53-3c4d-4e8f-9a21-5b7c0d9e4f11"/>
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>

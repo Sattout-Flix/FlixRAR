@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.0.0
+
+### العربية
+- أول إصدار من FlixRAR
+- واجهة عربية وشكل برامج Flix، غامق وفاتح
+- قوائم الزر الأيمن، وقائمة السحب، لويندوز 10 و11
+- تصفّح الجهاز وفتح الملفات من داخل الأرشيف دون استخراجها
+- فتح أقراص ISO وملفات XZ وBZ2 وCAB، وعرض الصور والنصوص
+- إضافة ملفات إلى الأرشيف وإعادة تسميتها وحذفها، وتحويله إلى صيغة أخرى
+- سحب الملفات من الأرشيف وإفلاتها فيه
+- فتح الأرشيفات المقسمة من أي جزء منها، وفكها مرة واحدة
+- الاحتفاظ بالملفين عند تكرار الاسم
+
+### English
+- First release of FlixRAR
+- Arabic interface and the look of the Flix programs, dark and light
+- Right-click and drag menus for Windows 10 and 11
+- Browse the computer, and open files inside archives without extracting them
+- Open ISO, XZ, BZ2 and CAB files, and preview pictures and text
+- Add, rename and delete files in an archive, or convert it to another format
+- Drag files out of an archive, and drop files into it
+- Open split archives from any of their parts
+- Keep both files when a name is taken

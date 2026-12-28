@@ -1,0 +1,514 @@
+//! Work on archives that runs on threads of its own, and what is asked before it.
+use crate::browse;
+use flixrar_core::{ArchiveFormat, 
+    ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions, FlixRarError,
+    OperationSummary, ProgressEvent,
+};
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Why an extraction asks before it begins.
+#[derive(Clone)]
+pub enum Doubt {
+    Large(u64),
+    Bomb(u64),
+    Space { needed: u64, free: u64 },
+    Exists { count: usize, names: Vec<String> },
+}
+
+const LARGE: u64 = 10 * 1024 * 1024 * 1024;
+
+fn chosen<'a>(listing: &'a ArchiveListing, opts: &'a ExtractOptions) -> impl Iterator<Item = &'a flixrar_core::ArchiveEntry> {
+    listing.entries.iter().filter(|e| !e.is_dir && flixrar_core::formats::matches_selection(&e.path, &opts.selected_entries))
+}
+
+pub fn doubt(listing: &ArchiveListing, opts: &ExtractOptions) -> Option<Doubt> {
+    if let Some(ratio) = flixrar_core::zip_bomb_ratio(listing) {
+        return Some(Doubt::Bomb(ratio));
+    }
+    let needed = chosen(listing, opts).fold(0u64, |sum, e| sum.saturating_add(e.size));
+    let dir = flixrar_core::resolve_extract_destination(&opts.archive_path, &opts.target);
+    if let Some(free) = browse::free_space(&dir).filter(|free| needed > *free) {
+        return Some(Doubt::Space { needed, free });
+    }
+    (needed > LARGE).then_some(Doubt::Large(needed))
+}
+
+/// The files of the archive that are at the destination already.
+pub fn already_there(listing: &ArchiveListing, opts: &ExtractOptions) -> Option<Doubt> {
+    let dir = flixrar_core::resolve_extract_destination(&opts.archive_path, &opts.target);
+    if !dir.exists() {
+        return None;
+    }
+    let (mut count, mut names) = (0, Vec::new());
+    for e in chosen(listing, opts) {
+        if flixrar_core::sanitize_extract_path(&dir, &e.path).is_ok_and(|p| p.exists()) {
+            count += 1;
+            if names.len() < 3 {
+                names.push(flixrar_core::visible_name(&e.name).into_owned());
+            }
+        }
+    }
+    (count > 0).then_some(Doubt::Exists { count, names })
+}
+
+/// WinRAR's Rar.exe, where its setup puts it.
+pub fn find_rar() -> Option<PathBuf> {
+    [r"C:\Program Files\WinRAR\Rar.exe", r"C:\Program Files (x86)\WinRAR\Rar.exe"].iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// What Rar.exe alone can put in an archive.
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    /// Room for repairing it.
+    pub recovery: bool,
+    /// A program that extracts itself.
+    pub sfx: bool,
+}
+
+/// Makes a .rar with Rar.exe, in a folder beside its place: only a whole one is moved there,
+/// and an archive that was there is replaced, not added to. False with it when a file could
+/// not be read, and is not in it.
+pub fn create_rar(rar: &Path, opts: &CreateOptions, extra: Extra, cancel: &CancelToken, told: impl Fn(ProgressEvent)) -> Result<(OperationSummary, bool), FlixRarError> {
+    let started = std::time::Instant::now();
+    let dir = opts.output_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = opts.output_path.file_name().unwrap_or_default();
+    let staging = dir.join(format!(".flixrar-new-{}", std::process::id()));
+    std::fs::create_dir_all(&staging)?;
+    // What is made goes in a folder of its own: beside it is the list of names.
+    let made_in = staging.join("made");
+    let level = match opts.level {
+        CompressionLevel::Store => "-m0",
+        CompressionLevel::Fast => "-m1",
+        CompressionLevel::Normal => "-m3",
+        CompressionLevel::Maximum => "-m5",
+    };
+    let mut args: Vec<std::ffi::OsString> = ["a", "-ep1", "-y", level].map(Into::into).into();
+    if extra.recovery {
+        args.push("-rr3p".into());
+    }
+    if extra.sfx {
+        args.push("-sfx".into());
+    }
+    if let Some(size) = opts.volume_size {
+        args.push(format!("-v{size}b").into());
+    }
+    if let Some(pw) = opts.password.as_deref().filter(|p| !p.is_empty()) {
+        args.push(format!("-p{pw}").into());
+    }
+    args.extend(["--".into(), made_in.join(name).into_os_string()]);
+    let mut run = || {
+        std::fs::create_dir_all(&made_in)?;
+        args.push(names_file(&staging, opts.inputs.iter().map(|p| full(p)))?);
+        run_rar(rar, &args, cancel, &told)
+    };
+    let result = run().and_then(|all_in| {
+        let mut made: Vec<PathBuf> = std::fs::read_dir(&made_in)?.flatten().map(|e| e.path()).collect();
+        made.sort();
+        let mut bytes = 0;
+        for part in &mut made {
+            let to = dir.join(part.file_name().unwrap_or_default());
+            bytes += part.metadata()?.len();
+            std::fs::rename(&*part, &to)?;
+            *part = to;
+        }
+        // Parts of an older set that this one does not have.
+        if let Some((stem, n)) = made.last().and_then(|p| rar_part(p)) {
+            for n in n + 1.. {
+                let width = made[0].file_name().map_or(0, |f| f.to_string_lossy().len()) - stem.len() - ".part.rar".len();
+                let old = dir.join(format!("{stem}.part{n:0width$}.rar"));
+                if !old.is_file() || std::fs::remove_file(&old).is_err() {
+                    break;
+                }
+            }
+        }
+        let ms = started.elapsed().as_millis() as u64;
+        let summary = OperationSummary {
+            output_path: made.first().cloned().ok_or_else(|| FlixRarError::Rar("Rar.exe made no file".to_owned()))?,
+            format: opts.format,
+            files_processed: opts.inputs.iter().map(|p| files_in(p)).sum(),
+            bytes_processed: bytes,
+            elapsed_ms: ms,
+            average_speed_mb_s: bytes as f64 / 1_048_576.0 / (ms.max(1) as f64 / 1000.0),
+            volume_count: made.len(),
+            unmarked_files: 0,
+            left_out: 0,
+        };
+        Ok((summary, all_in))
+    });
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// "a.part03.rar" is part 3 of "a".
+fn rar_part(path: &Path) -> Option<(String, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, n) = name.get(..name.len().checked_sub(4)?)?.rsplit_once(".part")?;
+    Some((stem.to_owned(), n.parse().ok()?))
+}
+
+/// Whether the parts of the new archive would replace those of another one. Windows asks only
+/// about the name without the number of the part.
+pub fn parts_there(opts: &CreateOptions) -> bool {
+    if opts.volume_size.is_none() {
+        return false;
+    }
+    if opts.format != ArchiveFormat::Rar {
+        let mut first = opts.output_path.clone().into_os_string();
+        first.push(".001");
+        return Path::new(&first).exists();
+    }
+    let stem = opts.output_path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let dir = opts.output_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|e| rar_part(&e.path()).is_some_and(|(s, _)| s.to_lowercase() == stem)))
+}
+
+fn files_in(path: &Path) -> u64 {
+    if !path.is_dir() {
+        return 1;
+    }
+    std::fs::read_dir(path).map(|all| all.flatten().map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_in(&e.path()) } else { 1 }).sum()).unwrap_or(0)
+}
+
+/// Names for Rar.exe, one to a line in a file: a command line holds only so many.
+fn names_file(dir: &Path, names: impl Iterator<Item = String>) -> std::io::Result<std::ffi::OsString> {
+    let text: String = names.map(|n| n + "\r\n").collect();
+    let bytes: Vec<u8> = [0xFEFF].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let file = dir.join("names.txt");
+    std::fs::write(&file, bytes)?;
+    let mut arg = std::ffi::OsString::from("@");
+    arg.push(file);
+    Ok(arg)
+}
+
+fn full(path: &Path) -> String {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned()
+}
+
+/// Runs Rar.exe. False when it could not read all of the files.
+fn run_rar(rar: &Path, args: &[std::ffi::OsString], cancel: &CancelToken, told: &dyn Fn(ProgressEvent)) -> Result<bool, FlixRarError> {
+    let started = std::time::Instant::now();
+    let mut command = Command::new(rar);
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .spawn()?;
+    // It writes how far it is as " 12%", over and over.
+    if let Some(mut out) = child.stdout.take() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut number = 0u32;
+            while let Ok(n @ 1..) = out.read(&mut buf) {
+                let mut last = None;
+                for &b in &buf[..n] {
+                    match b {
+                        b'0'..=b'9' => number = (number * 10 + u32::from(b - b'0')).min(1000),
+                        b'%' if number <= 100 => last = Some(std::mem::take(&mut number)),
+                        _ => number = 0,
+                    }
+                }
+                if let Some(percent) = last {
+                    let _ = tx.send(percent);
+                }
+            }
+        });
+        loop {
+            if cancel.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(FlixRarError::Cancelled);
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(percent) => told(ProgressEvent {
+                    operation: String::new(),
+                    current_file: String::new(),
+                    files_done: 0,
+                    files_total: 0,
+                    bytes_done: 0,
+                    bytes_total: 0,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    eta_ms: None,
+                    speed_mb_s: 0.0,
+                    percent: f64::from(percent),
+                    paused: false,
+                }),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+    let status = child.wait()?;
+    // Files that could not be read (1), or opened (6). The archive is whole without them.
+    match status.code() {
+        Some(code @ (0 | 1 | 6)) => Ok(code == 0),
+        Some(11) => Err(FlixRarError::InvalidPassword),
+        code => Err(FlixRarError::Rar(format!("Rar.exe ({})", code.unwrap_or(-1)))),
+    }
+}
+
+/// Whether the archive carries what it can be repaired with: Rar.exe drops it on a change.
+fn has_recovery(rar: &Path, archive: &Path, password: Option<&str>) -> bool {
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let shown = Command::new(rar)
+        .args(["lt", &format!("-p{}", password.filter(|p| !p.is_empty()).unwrap_or("-")), "--"])
+        .arg(archive)
+        .stdin(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .output();
+    shown.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("Details:") && l.contains("recovery record")))
+}
+
+/// Changes a .rar with Rar.exe, in a copy that takes its place when all went well.
+pub fn change_rar(rar: &Path, archive: &Path, changes: &Changes, password: Option<&str>, cancel: &CancelToken, told: impl Fn(ProgressEvent)) -> Result<(), FlixRarError> {
+    let dir = archive.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let staging = dir.join(format!(".flixrar-new-{}", std::process::id()));
+    std::fs::create_dir_all(&staging)?;
+    let run = || {
+        let copy = staging.join(archive.file_name().unwrap_or_default());
+        std::fs::copy(archive, &copy)?;
+        let back = |p: &str| p.replace('/', "\\");
+        let go = |command: &str, more: &[String], names: &[String]| {
+            let mut args: Vec<std::ffi::OsString> = vec![command.into(), "-y".into()];
+            args.push(format!("-p{}", password.filter(|p| !p.is_empty()).unwrap_or("-")).into());
+            args.extend(more.iter().map(Into::into));
+            args.extend(["--".into(), copy.clone().into_os_string()]);
+            args.push(names_file(&staging, names.iter().cloned())?);
+            run_rar(rar, &args, cancel, &told)
+        };
+        if !changes.delete.is_empty() {
+            go("d", &[], &changes.delete.iter().map(|p| back(p)).collect::<Vec<_>>())?;
+        }
+        if let Some((from, to)) = &changes.rename {
+            go("rn", &[], &[back(from), back(to)])?;
+        }
+        if !changes.add.is_empty() {
+            let mut more = vec!["-ep1".to_owned()];
+            if !changes.into.is_empty() {
+                more.push(format!("-ap{}", back(&changes.into)));
+            }
+            go("a", &more, &changes.add.iter().map(|p| full(p)).collect::<Vec<_>>())?;
+        }
+        if !copy.is_file() {
+            return Err(FlixRarError::InvalidInput("the archive would be empty".to_owned()));
+        }
+        if has_recovery(rar, archive, password) {
+            let args = ["rr3p".into(), "-y".into(), format!("-p{}", password.filter(|p| !p.is_empty()).unwrap_or("-")).into(), "--".into(), copy.clone().into_os_string()];
+            run_rar(rar, &args, cancel, &told)?;
+        }
+        cancel.check()?;
+        keep_mark(archive, &copy);
+        std::fs::rename(&copy, archive)?;
+        Ok(())
+    };
+    let result = run();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// The mark of a file from the internet goes with what is made of it.
+fn keep_mark(from: &Path, to: &Path) {
+    let stream = |p: &Path| {
+        let mut name = p.as_os_str().to_owned();
+        name.push(":Zone.Identifier");
+        PathBuf::from(name)
+    };
+    if let Ok(mark) = std::fs::read(stream(from)) {
+        let _ = std::fs::write(stream(to), mark);
+    }
+}
+
+/// Has Rar.exe repair a damaged .rar. The repaired one is put beside it; false with it when
+/// some of it is damaged still.
+pub fn repair_rar(rar: &Path, archive: &Path, cancel: &CancelToken, told: impl Fn(ProgressEvent)) -> Result<(PathBuf, bool), FlixRarError> {
+    let dir = archive.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let staging = dir.join(format!(".flixrar-new-{}", std::process::id()));
+    std::fs::create_dir_all(&staging)?;
+    let run = || {
+        let mut to = staging.clone().into_os_string();
+        to.push("\\");
+        let args = ["r".into(), "-y".into(), "-p-".into(), "--".into(), archive.as_os_str().to_owned(), to];
+        run_rar(rar, &args, cancel, &told)?;
+        let made = std::fs::read_dir(&staging)?.flatten().next().ok_or_else(|| FlixRarError::Rar("nothing to repair".to_owned()))?;
+        let stem = archive.file_stem().unwrap_or_default().to_string_lossy();
+        let mut out = dir.join(format!("{stem} (repaired).rar"));
+        let mut n = 2;
+        while out.exists() {
+            out = dir.join(format!("{stem} (repaired {n}).rar"));
+            n += 1;
+        }
+        keep_mark(archive, &made.path());
+        std::fs::rename(made.path(), &out)?;
+        let whole = match flixrar_core::test_archive(&out, None, &flixrar_core::ProgressTracker::noop(""), cancel) {
+            Ok(_) | Err(FlixRarError::PasswordRequired) => true,
+            Err(_) => false,
+        };
+        Ok((out, whole))
+    };
+    let result = run();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// Puts files in the Recycle Bin. False when some are still there.
+pub fn recycle(paths: &[PathBuf]) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW};
+    let mut from: Vec<u16> = paths.iter().flat_map(|p| PathBuf::from(full(p)).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>()).collect();
+    from.push(0);
+    // SAFETY: all zero is an empty request.
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    // Windows still asks before it removes for good what the bin does not take.
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+    // SAFETY: the list of paths ends in two zeros and outlives the call.
+    unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
+}
+
+/// Temp folders of this run: `open` for files opened from archives, `drag` for dragged ones.
+pub fn temp_dir(what: &str) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = temp_root().join(format!("{}-{n}-{what}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+pub fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("FlixRAR")
+}
+
+/// Removes the temp folders of this run, and those left for a day by runs that ended badly.
+pub fn clean_temp(at_end: bool) {
+    let own = format!("{}-", std::process::id());
+    let Ok(all) = std::fs::read_dir(temp_root()) else { return };
+    for e in all.flatten() {
+        let mine = e.file_name().to_string_lossy().starts_with(&own);
+        let old = || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86_400);
+        if if mine { at_end } else { old() } {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(temp_root());
+}
+
+/// Opens it as a double press in Explorer does.
+pub fn shell_open(path: &Path, verb: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = verb.encode_utf16().chain([0]).collect();
+    // SAFETY: both strings end in zero and outlive the call.
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    r as usize > 32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flixrar_core::ArchiveFormat;
+
+    fn files(path: &Path) -> Vec<String> {
+        let mut all: Vec<String> = flixrar_core::list_archive(path, None).unwrap().entries.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
+        all.sort();
+        all
+    }
+
+    /// Only where WinRAR is installed.
+    #[test]
+    fn rar_is_made_changed_and_repaired() {
+        let Some(rar) = find_rar() else { return };
+        let dir = std::env::temp_dir().join(format!("flixrar-rar-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("صور")).unwrap();
+        std::fs::write(dir.join("صور/ا.txt"), "one").unwrap();
+        std::fs::write(dir.join("-b @c.txt"), "two").unwrap();
+        let none = CancelToken::new();
+        let output = dir.join("x.rar");
+        let opts = CreateOptions { inputs: vec![dir.join("صور"), dir.join("-b @c.txt")], output_path: output.clone(), format: ArchiveFormat::Rar, level: CompressionLevel::Normal, password: None, threads: 0, volume_size: None };
+        let (summary, all_in) = create_rar(&rar, &opts, Extra { recovery: true, sfx: false }, &none, |_| {}).unwrap();
+        assert!(all_in);
+        assert_eq!(summary.volume_count, 1);
+        assert_eq!(files(&output), ["-b @c.txt", "صور/ا.txt"]);
+
+        let go = |changes: Changes| change_rar(&rar, &output, &changes, None, &none, |_| {}).unwrap();
+        go(Changes { rename: Some(("صور/ا.txt".into(), "صور/ب.txt".into())), ..Changes::default() });
+        std::fs::write(dir.join("new.txt"), "three").unwrap();
+        go(Changes { add: vec![dir.join("new.txt")], into: "صور".into(), ..Changes::default() });
+        assert_eq!(files(&output), ["-b @c.txt", "صور/new.txt", "صور/ب.txt"]);
+        go(Changes { delete: vec!["-b @c.txt".into(), "صور/new.txt".into()], ..Changes::default() });
+        assert_eq!(files(&output), ["صور/ب.txt"]);
+
+        let mut bytes = std::fs::read(&output).unwrap();
+        let mid = bytes.windows(3).position(|w| w == b"one").unwrap();
+        bytes[mid] ^= 0xFF;
+        std::fs::write(&output, &bytes).unwrap();
+        assert!(flixrar_core::test_archive(&output, None, &flixrar_core::ProgressTracker::noop(""), &none).is_err());
+        let (good, whole) = repair_rar(&rar, &output, &none, |_| {}).unwrap();
+        assert!(whole);
+        assert_eq!(good.file_name().unwrap(), "x (repaired).rar");
+        flixrar_core::test_archive(&good, None, &flixrar_core::ProgressTracker::noop(""), &none).unwrap();
+
+        let exe = CreateOptions { output_path: dir.join("self.exe"), ..opts };
+        create_rar(&rar, &exe, Extra { recovery: false, sfx: true }, &none, |_| {}).unwrap();
+        assert_eq!(&std::fs::read(dir.join("self.exe")).unwrap()[..2], b"MZ");
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".flixrar")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_recycled_is_gone_from_its_place() {
+        let file = std::env::temp_dir().join(format!("flixrar-recycle-test-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        assert!(recycle(&[file.clone()]));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_rar_holds_only_what_was_chosen_and_parts_replace_parts() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let Some(rar) = find_rar() else { return };
+        let dir = std::env::temp_dir().join(format!("flixrar-pick-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for name in ["a.txt", "sub/a.txt", "open.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let none = CancelToken::new();
+        let mut opts = CreateOptions { inputs: vec![dir.join("a.txt")], output_path: dir.join("x.rar"), format: ArchiveFormat::Rar, level: CompressionLevel::Store, password: None, threads: 0, volume_size: None };
+        let make = |opts: &CreateOptions| create_rar(&rar, opts, Extra::default(), &none, |_| {}).unwrap();
+        let names = |p: &Path| flixrar_core::list_archive(p, None).unwrap().entries.into_iter().map(|e| e.path).collect::<Vec<_>>();
+        make(&opts);
+        assert_eq!(names(&opts.output_path), ["a.txt"], "not the one in the folder beside it");
+
+        // A file that another program keeps for itself is left out, and that is told.
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("open.txt")).unwrap();
+        opts.inputs.push(dir.join("open.txt"));
+        assert!(!make(&opts).1);
+        assert_eq!(names(&opts.output_path), ["a.txt"]);
+        drop(open);
+
+        std::fs::write(dir.join("big"), vec![7; 40_000]).unwrap();
+        opts.inputs = vec![dir.join("big")];
+        opts.output_path = dir.join("s.rar");
+        opts.volume_size = Some(8192);
+        assert!(!parts_there(&opts));
+        let many = make(&opts).0.volume_count;
+        assert!(many > 3 && parts_there(&opts));
+        std::fs::write(dir.join("big"), vec![7; 14_000]).unwrap();
+        let few = make(&opts).0;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("s.part")).count(), few.volume_count);
+        assert_eq!(names(&few.output_path), ["big"]);
+        opts.format = ArchiveFormat::Zip;
+        opts.output_path = dir.join("s.zip");
+        assert!(!parts_there(&opts));
+        std::fs::write(dir.join("s.zip.001"), "").unwrap();
+        assert!(parts_there(&opts));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
