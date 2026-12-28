@@ -14,18 +14,19 @@ use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::i18n::Language;
-use crate::settings;
-use crate::view::{BOX, CHECK, CROSS, MENU, MIN, OPEN, PLUS, VERSION, div, icon, img, words};
+use crate::{file_types, settings};
+use crate::view::{BOX, CHECK, CROSS, FILE, MENU, MIN, OPEN, PLUS, VERSION, div, icon, img, words};
 
 const PAYLOAD: &[u8] = include_bytes!(env!("FLIXRAR_PAYLOAD"));
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlixRAR";
-const SIZE: (u32, u32) = (860, 540);
+const SIZE: (u32, u32) = (860, 610);
 
 #[derive(Clone)]
 struct Choices {
     dir: PathBuf,
     desktop: bool,
     menu: bool,
+    files: bool,
     win11: bool,
 }
 
@@ -90,7 +91,7 @@ fn install(c: &Choices) -> Result<(), String> {
     std::fs::write(&payload, PAYLOAD).map_err(|e| e.to_string())?;
     let mut command = Command::new(&payload);
     command.arg("/S");
-    for (on, flag) in [(c.desktop, "/NODESKTOP"), (c.menu, "/NOMENU"), (c.win11, "/NOWIN11")] {
+    for (on, flag) in [(c.desktop, "/NODESKTOP"), (c.menu, "/NOMENU"), (c.files, "/NOFILES"), (c.win11, "/NOWIN11")] {
         if !on {
             command.arg(flag);
         }
@@ -182,6 +183,7 @@ fn choose(s: &Rc<Setup>) -> El {
         .child(div("head").child(words("h1", "", s.l("Install FlixRAR", "تثبيت FlixRAR"))).child(words("p", "", s.l("Archives and ISO images, from the right-click menu.", "الأرشيفات وأقراص ISO، ومن الزر الأيمن مباشرة."))))
         .child(card(OPEN, s.l("Install folder", "مكان التثبيت"), Some(format!("\u{2066}{}\u{2069}", c.dir.display()))).child(folder))
         .child(card(BOX, s.l("Desktop shortcut", "اختصار على سطح المكتب"), None).child(switch(s, c.desktop, |c| c.desktop = !c.desktop)))
+        .child(card(FILE, s.l("Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), None).child(switch(s, c.files, |c| c.files = !c.files)))
         .child(card(MENU, s.l("Right-click menu", "قائمة الزر الأيمن"), None).child(switch(s, c.menu, |c| c.menu = !c.menu)))
         .child_if(windows_11().then(|| {
             card(PLUS, s.l("Windows 11 main menu", "قائمة ويندوز 11 الرئيسية"), Some(s.l("Asks for administrator rights", "تطلب صلاحية المسؤول"))).child(switch(s, c.win11, |c| c.win11 = !c.win11))
@@ -230,17 +232,26 @@ fn view(s: &Rc<Setup>) -> El {
         Step::Done => {
             let c = s.choices.borrow();
             let hidden = c.menu && c.win11 && windows_11() && !win11_on();
+            // Windows keeps what the user has picked before; only the user can change that.
+            let others = if c.files && !cfg!(feature = "demo") { file_types::others() } else { Vec::new() };
+            let pick = (!others.is_empty()).then(|| {
+                let names = others.iter().take(6).cloned().collect::<Vec<_>>().join(" · ");
+                words("p", "", format!("{} \u{2066}{names}\u{2069}", s.l("Windows still opens these with another program:", "ما زال ويندوز يفتح هذه ببرنامج آخر:")))
+            });
+            let choose = pick.is_some().then(|| button(s, s.l("Choose in Windows", "اختر من ويندوز"), "", |_| file_types::choose_in_windows()));
             div("empty")
                 .key("done")
                 .child(div("mark huge").child(icon(CHECK)))
                 .child(words("h2", "", s.l("Installed", "تم التثبيت")))
                 .child(words("p", "", if hidden { s.l("Ready. The menu is under 'Show more options'.", "كل شيء جاهز. القائمة ضمن «إظهار خيارات أخرى».") } else { s.l("Everything is ready.", "كل شيء جاهز.") }))
+                .child_if(pick)
                 .child(
                     div("actions")
                         .child(button(s, s.l("Open FlixRAR", "افتح FlixRAR"), "primary", |s| {
                             s.open_program();
                             host::close();
                         }))
+                        .child_if(choose)
                         .child(button(s, s.l("Close", "إغلاق"), "", |_| host::close())),
                 )
         }
@@ -265,6 +276,7 @@ pub fn run(lang: Language, scene: flixui::scene::Scene) {
             // turned off, and leaves the Windows 11 package in place, so nothing asks for admin.
             desktop: !update,
             menu: !update || menu_on(),
+            files: !update || file_types::on(),
             win11: !update,
         }),
         update,

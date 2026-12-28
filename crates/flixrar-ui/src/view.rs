@@ -18,7 +18,7 @@ pub const CROSS: &str = r#"<path d="M6 6l12 12M18 6 6 18"/>"#;
 const GEAR: &str = r#"<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.100 2.100M4.9 19.100 7 17M17 7l2.100-2.100"/>"#;
 const INFO: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>"#;
 const UP: &str = r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
-const FILE: &str = r#"<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5"/>"#;
+pub const FILE: &str = r#"<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5"/>"#;
 const GLOBE: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#;
 const SUN: &str = r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/>"#;
 pub const MENU: &str = r#"<path d="M5 6h14M5 12h14M5 18h9"/>"#;
@@ -157,7 +157,7 @@ fn sidebar(app: &Rc<App>, s: &State) -> El {
         .child(nav(CHECK, s.t("Test"), false, ready, |a| a.test()))
         .child(nav(CROSS, s.t("Close Archive"), false, s.listing.is_some(), |a| a.close_archive()))
         .child(div("grow").attr("data-tauri-drag-region", ""))
-        .child(nav(GEAR, s.t("Settings"), s.view == View::Settings, true, |a| a.act(|s| s.view = View::Settings)))
+        .child(nav(GEAR, s.t("Settings"), s.view == View::Settings, true, |a| a.show_settings()))
         .child(nav(INFO, l(s, "About", "حول"), s.view == View::About, true, |a| a.act(|s| s.view = View::About)))
         .child(div("foot").child(words("span", "word", "FLIX")).child(words("span", "", VERSION)))
 }
@@ -587,6 +587,13 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
 
     let no_rar = !s.rar_path.trim().is_empty() && !std::path::Path::new(s.rar_path.trim()).is_file();
     let menu_note = if s.menu_error.is_empty() { l(s, "In File Explorer, without administrator rights", "في مستكشف الملفات، دون صلاحيات المسؤول") } else { s.menu_error.clone() };
+    let shown = s.files_others.iter().take(6).cloned().collect::<Vec<_>>().join(" · ");
+    let (files_note, files_bad) = match () {
+        _ if !s.files_error.is_empty() => (s.files_error.clone(), true),
+        _ if !s.files_on || s.files_others.is_empty() => (l(s, "On a double press, and with its icon", "بالضغط مرتين، وتأخذ أيقونته"), false),
+        _ => (format!("{} {}", l(s, "Windows still opens these with another program:", "ما زال ويندوز يفتح هذه ببرنامج آخر:"), ltr(shown)), true),
+    };
+    let choose = (s.files_on && !s.files_others.is_empty()).then(|| button(app, l(s, "Choose in Windows", "اختر من ويندوز"), "", |_| crate::file_types::choose_in_windows()));
     div("page")
         .key("settings")
         .child(head(s.t("Settings"), l(s, "Updates, language, look and Windows integration.", "التحديثات واللغة والمظهر والتكامل مع ويندوز.")))
@@ -597,6 +604,7 @@ fn settings_view(app: &Rc<App>, s: &State) -> El {
             crate::settings::save("quick_auto_close", on.into());
             a.act(|s| s.auto_close = on)
         })))
+        .child(card(BOX, l(s, "Open archives with FlixRAR", "فتح الأرشيفات بـ FlixRAR"), files_note, files_bad).child_if(choose).child(toggle(app, s.files_on, |a, on| a.set_files(on))))
         .child(card(MENU, l(s, "Right-click menu", "قائمة الزر الأيمن"), menu_note, !s.menu_error.is_empty()).child(toggle(app, s.menu_on, |a, on| a.set_menu(on))))
         .child(card(BOX, l(s, "Making RAR files (optional)", "إنشاء ملفات RAR (اختياري)"), if no_rar { l(s, "There is no such file", "لا يوجد ملف بهذا المسار") } else { l(s, "The path of Rar.exe from WinRAR", "مسار Rar.exe من WinRAR") }, no_rar).child(path).child(button(app, l(s, "Browse...", "تصفّح..."), "", |a| a.pick_rar())))
 }

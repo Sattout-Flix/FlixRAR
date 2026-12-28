@@ -5,7 +5,7 @@ use crate::i18n::{tr_os, trf_os, Language};
 use crate::launch::Launch;
 use crate::rows::{self, Row};
 use crate::work::{self, Doubt};
-use crate::{context_menu, dialogs, drag_out, email, notes, settings, updater};
+use crate::{context_menu, dialogs, drag_out, email, file_types, notes, settings, updater};
 use flixrar_core::{
     ArchiveFormat, ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions,
     ExtractTarget, FlixRarError, NameEncoding, OperationSummary, PreviewContent, ProgressEvent,
@@ -278,6 +278,10 @@ pub struct State {
     pub rar_path: String,
     pub menu_on: bool,
     pub menu_error: String,
+    /// Archives open with FlixRAR, and those that Windows still opens with another program.
+    pub files_on: bool,
+    pub files_others: Vec<String>,
+    pub files_error: String,
     pub update: Option<updater::UpdateInfo>,
     pub update_error: Option<String>,
     pub checking: bool,
@@ -566,6 +570,9 @@ impl App {
                 rar_path: rar.or_else(|| work::find_rar().map(|p| p.display().to_string())).unwrap_or_default(),
                 menu_on: context_menu::status().enabled,
                 menu_error: String::new(),
+                files_on: file_types::on(),
+                files_others: Vec::new(),
+                files_error: String::new(),
                 update: None,
                 update_error: None,
                 checking: false,
@@ -1619,6 +1626,35 @@ impl App {
             }
             Err(e) => s.menu_error = e,
         });
+    }
+
+    pub fn show_settings(&self) {
+        self.act(|s| s.view = View::Settings);
+        self.look_at_files();
+    }
+
+    pub fn set_files(&self, on: bool) {
+        if cfg!(feature = "demo") {
+            self.act(|s| s.files_on = on);
+            return self.look_at_files();
+        }
+        let result = file_types::set(on);
+        self.act(|s| {
+            s.files_on = file_types::on();
+            s.files_error = result.err().unwrap_or_default();
+        });
+        self.look_at_files();
+    }
+
+    /// Asks Windows what opens the archives now.
+    pub fn look_at_files(&self) {
+        if self.st.borrow().view != View::Settings {
+            return;
+        }
+        let others = if self.st.borrow().files_on { file_types::others() } else { Vec::new() };
+        if self.st.borrow().files_others != others {
+            self.act(|s| s.files_others = others);
+        }
     }
 
     pub fn check_update(&self) {

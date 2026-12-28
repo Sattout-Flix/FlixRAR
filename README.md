@@ -49,6 +49,7 @@ RAR is a proprietary format and FlixRAR cannot create it by itself. If WinRAR is
 
 ## Features
 
+- **Opens your archives** on a double press, and gives them its icon. Setup and *Settings* have a switch for it.
 - **Browse your computer** in the same window: folders, drives and the archives in them.
 - **Open a file from inside** an archive without extracting it, with a preview of text and pictures beside the list.
 - **Change archives**: add, rename and delete files in them, or convert them to another format.

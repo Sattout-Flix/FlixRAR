@@ -10,6 +10,7 @@ mod dialogs;
 mod drag_out;
 mod email;
 #[allow(dead_code)]
+mod file_types;
 mod i18n;
 mod notes;
 #[allow(dead_code)]
@@ -37,12 +38,17 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let lang = settings::text("language").and_then(|c| Language::from_code(&c)).unwrap_or_else(Language::detect);
     // Setup has the menus put in Explorer, and taken out again.
-    if let Some(on) = args.first().and_then(|a| match a.to_str() {
-        Some("--register") => Some(true),
-        Some("--unregister") => Some(false),
-        _ => None,
-    }) {
-        let failed = !cfg!(feature = "demo") && context_menu::set_enabled(on, lang, None).is_err();
+    let told = args.first().and_then(|a| a.to_str()).unwrap_or_default();
+    if matches!(told, "--register" | "--associate" | "--unregister") {
+        let failed = !cfg!(feature = "demo")
+            && match told {
+                "--register" => context_menu::set_enabled(true, lang, None).is_err(),
+                "--associate" => file_types::set(true).is_err(),
+                _ => {
+                    let _ = file_types::set(false);
+                    context_menu::set_enabled(false, lang, None).is_err()
+                }
+            };
         std::process::exit(failed.into());
     }
     #[cfg(feature = "setup")]
@@ -69,7 +75,7 @@ fn open(args: &[std::ffi::OsString], lang: Language) {
     }
     let app = state::App::start(launch, lang);
     let dirty = app.dirty.clone();
-    let (render, dark, key) = (app.clone(), app.clone(), app.clone());
+    let (render, dark, key, back) = (app.clone(), app.clone(), app.clone(), app.clone());
     host::run(
         "FlixRAR",
         Page {
@@ -81,7 +87,8 @@ fn open(args: &[std::ffi::OsString], lang: Language) {
             sized: Rc::new(|_, _| {}),
             dirty,
             animate: Rc::new(|_, _, _| false),
-            focused: Rc::new(|| {}),
+            // The user may come back from the page of Windows that picks programs.
+            focused: Rc::new(move || back.look_at_files()),
             key: Rc::new(move |code, ctrl| key.key(code, ctrl)),
         },
     );

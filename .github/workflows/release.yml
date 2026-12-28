@@ -71,6 +71,25 @@ jobs:
         shell: pwsh
         run: ./scripts/build-setup.ps1 -Version "${{ steps.version.outputs.version }}"
 
+      - name: Install it, look, and remove it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($ok, $what) { if (-not $ok) { throw "Failed: $what" }; "ok  $what" }
+          function Opens($ext) { (Get-ItemProperty "HKCU:\Software\Classes\$ext" -ErrorAction SilentlyContinue).'(default)' }
+          $dir = "$env:LOCALAPPDATA\Programs\FlixRAR"
+          New-Item 'HKCU:\Software\Classes\.rar' -Force -Value 'Other.rar' | Out-Null
+          $setup = Start-Process target/release/flixrar-payload.exe -ArgumentList '/S', '/NOWIN11' -PassThru -Wait
+          Check ($setup.ExitCode -eq 0) 'setup'
+          Check (Test-Path "$dir\flixrar-desktop.exe") 'the program is there'
+          foreach ($e in '.zip', '.rar', '.7z') { Check ((Opens $e) -eq "FlixRAR$e") "$e opens with FlixRAR" }
+          Check (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\FlixRAR') 'the right-click menu'
+          Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
+          Check (-not (Test-Path "$dir\flixrar-desktop.exe")) 'the program is gone'
+          Check ((Opens '.rar') -eq 'Other.rar') '.rar opens with what it did before'
+          Check (-not (Opens '.zip')) '.zip is given back'
+          Check (-not (Test-Path 'HKCU:\Software\Classes\FlixRAR.zip')) 'the types are gone'
+
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v7
         with:

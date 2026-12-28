@@ -48,6 +48,8 @@ LangString NAME_Desktop ${LANG_ENGLISH} "Desktop shortcut"
 LangString NAME_Desktop ${LANG_ARABIC} "اختصار على سطح المكتب"
 LangString NAME_Menu ${LANG_ENGLISH} "Right-click menu"
 LangString NAME_Menu ${LANG_ARABIC} "قائمة الزر الأيمن"
+LangString NAME_Files ${LANG_ENGLISH} "Open archives with FlixRAR"
+LangString NAME_Files ${LANG_ARABIC} "فتح الأرشيفات بـ FlixRAR"
 LangString NAME_Win11 ${LANG_ENGLISH} "Windows 11 main menu (asks for admin)"
 LangString NAME_Win11 ${LANG_ARABIC} "قائمة ويندوز 11 الرئيسية (تطلب صلاحية المسؤول)"
 LangString ERR_Win11 ${LANG_ENGLISH} "The Windows 11 main menu was not added. FlixRAR is still under 'Show more options'."
@@ -113,6 +115,10 @@ Section "$(NAME_Menu)" SecMenu
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
+Section "$(NAME_Files)" SecFiles
+  ExecWait '"$INSTDIR\${APP_EXE}" --associate'
+SectionEnd
+
 !if /FileExists "..\target\release\FlixRAR.ShellExtension.msix"
 !define HAVE_WIN11
 Section "$(NAME_Win11)" SecWin11
@@ -145,6 +151,7 @@ Function ApplySwitches
   ${GetParameters} $R0
   !insertmacro SkipWhen "/NODESKTOP" SecDesktop
   !insertmacro SkipWhen "/NOMENU" SecMenu
+  !insertmacro SkipWhen "/NOFILES" SecFiles
   !ifdef HAVE_WIN11
     !insertmacro SkipWhen "/NOWIN11" SecWin11
   !endif
