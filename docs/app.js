@@ -3,7 +3,7 @@ window.APP = {
   name: "FlixRAR",
   repo: "Sattout-Flix/FlixRAR",
   setup: "FlixRAR-windows-x64-setup.exe",
-  version: "1.1.2",                       // shown until GitHub answers with the newest one
+  version: "1.1.3",                       // shown until GitHub answers with the newest one
   accent: "#FF7A00",
   needs: ["ويندوز 10 و11 (64 بت) · حوالي 19 ميغابايت · مجاني", "Windows 10 and 11 (64-bit) · about 19 MB · free"],
   tagline: ["ملفاتك المضغوطة، ببساطة", "Your archives, made simple"],

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "https://github.com/Sattout-Flix/FlixRAR";
+pub const SITE: &str = "https://sattout-flix.github.io/FlixRAR/";
 
 /// Lines of the list built at first, and each time more are asked for.
 pub const PAGE: usize = 300;

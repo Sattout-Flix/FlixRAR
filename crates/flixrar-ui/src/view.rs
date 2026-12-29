@@ -3,7 +3,7 @@ use crate::browse::Kind;
 use crate::i18n::{Language, trf_os};
 use crate::rows::{self, Row};
 use crate::shortcuts::Where;
-use crate::state::{self, App, Doing, Folder, Job, New, Peek, Place, Sheet, Sort, State, Tab, Theme, View, PAGE, REPO, size};
+use crate::state::{self, App, Doing, Folder, Job, New, Peek, Place, Sheet, Sort, State, Tab, Theme, View, PAGE, REPO, SITE, size};
 use crate::{file_types, settings};
 pub use crate::state::VERSION;
 use crate::work::Doubt;
@@ -22,6 +22,7 @@ const INFO: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"
 const UP: &str = r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
 pub const FILE: &str = r#"<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5"/>"#;
 const GLOBE: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#;
+const CODE: &str = "<path d=\"M8 6l-6 6 6 6M16 6l6 6-6 6\"/>";
 const SUN: &str = r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/>"#;
 pub const MENU: &str = r#"<path d="M5 6h14M5 12h14M5 18h9"/>"#;
 pub const BOX: &str = r#"<path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM3 4h18v4H3zM10 12h4"/>"#;
@@ -807,7 +808,8 @@ fn about_view(app: &Rc<App>, s: &State) -> El {
         .child(card(INFO, l(s, "Version", "الإصدار"), VERSION.to_owned(), false)
             .child(button(app, s.t("What's new"), "", |a| a.show_notes()))
             .child(link(app, l(s, "All versions", "كل الإصدارات"), format!("{REPO}/releases"))))
-        .child(card(GLOBE, l(s, "The project on GitHub", "المشروع على GitHub"), l(s, "The code is open to everyone", "الكود مفتوح للجميع"), false).child(link(app, l(s, "Open", "افتح"), REPO.into())))
+        .child(card(GLOBE, l(s, "Website", "موقع البرنامج"), l(s, "A tour in pictures, the formats, and answers", "جولة بالصور، والصيغ، وإجابات عن الأسئلة"), false).child(link(app, l(s, "Open", "افتح"), SITE.into())))
+        .child(card(CODE, l(s, "The project on GitHub", "المشروع على GitHub"), l(s, "The code is open to everyone", "الكود مفتوح للجميع"), false).child(link(app, l(s, "Open", "افتح"), REPO.into())))
         .child(card(PLUS, l(s, "A problem or an idea?", "لديك مشكلة أو فكرة؟"), l(s, "Write it on the project's page", "اكتبها على صفحة المشروع"), false).child(link(app, l(s, "Write it", "اكتبها"), format!("{REPO}/issues"))))
         .child(card(FILE, l(s, "License", "الرخصة"), l(s, "GPL-3.0: free, and it stays open", "GPL-3.0: مجاني، ويبقى مفتوحًا"), false).child(link(app, l(s, "Open", "افتح"), format!("{REPO}/blob/main/LICENSE"))))
         .child(words("div", "thanks-title", l(s, "Thanks to everyone whose work we built on", "شكرًا لكل من اعتمدنا على عملهم")))

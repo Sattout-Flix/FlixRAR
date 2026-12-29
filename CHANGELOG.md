@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3
+
+### العربية
+- صار للبرنامج موقع، وتجد رابطه في صفحة «حول»
+
+### English
+- FlixRAR has a website, with a link to it on the About page
+
 ## 1.1.2
 
 ### العربية
