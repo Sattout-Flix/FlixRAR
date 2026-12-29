@@ -1,0 +1,14 @@
+<!doctype html><!-- The picture shown with a shared link: 1200 x 630, open with ?ar or ?en and photograph. -->
+<html data-theme="dark"><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@700&display=swap">
+<link rel="stylesheet" href="../../docs/page/style.css">
+<style>
+body { width: 1200px; height: 630px; overflow: hidden; background: linear-gradient(#140f2e, #3a1650 45%, #7a2a55); }
+body > * { position: absolute; left: 50%; transform: translateX(-50%); }
+.mark { top: 50px; margin: 0; font-size: 88px; line-height: 1.2; color: #edeff4; }
+h1 { top: 178px; width: 630px; max-width: none; margin: 0; font: 700 50px/1.4 Archivo, Alexandria; text-align: center; color: #fff; }
+.shot { top: 360px; width: 860px; max-width: none; border-radius: 14px; box-shadow: 0 20px 70px #000a, 0 0 90px #ff7a0055; }
+</style></head><body><p class="mark"><img src="../../docs/page/icon.png" alt=""><span>FlixRAR</span></p><h1></h1><img class="shot" alt="">
+<script>var ar = location.search === "?ar"; document.documentElement.dir = ar ? "rtl" : "ltr";
+document.querySelector("h1").textContent = ar ? "افتح ملفات RAR وZIP واضغط ملفاتك، مجانًا" : "Open RAR and ZIP files, and zip your own. Free.";
+document.querySelector(".shot").src = "../../docs/readme/" + (ar ? "ar" : "en") + "/archive.png";</script></body></html>

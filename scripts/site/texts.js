@@ -1,16 +1,19 @@
-// Everything the page says. Every text is [Arabic, English]; {lang} in a picture path becomes ar or en.
-window.APP = {
+// Everything the website says. Every text is [Arabic, English]; {lang} in a picture path becomes ar or en.
+// After a change: node scripts/site/build.js
+module.exports = {
   name: "FlixRAR",
   repo: "Sattout-Flix/FlixRAR",
   setup: "FlixRAR-windows-x64-setup.exe",
   version: "1.1.3",                       // shown until GitHub answers with the newest one
   accent: "#FF7A00",
-  needs: ["ويندوز 10 و11 (64 بت) · حوالي 19 ميغابايت · مجاني", "Windows 10 and 11 (64-bit) · about 19 MB · free"],
-  tagline: ["ملفاتك المضغوطة، ببساطة", "Your archives, made simple"],
-  intro: [
-    "يفتح RAR وZIP و7Z وISO وغيرها، ويضغط ملفاتك مباشرة من قائمة الزر الأيمن. بلا إعلانات ولا نوافذ مزعجة.",
-    "Opens RAR, ZIP, 7Z, ISO and more, and compresses your files, right from the right-click menu. No ads, no nagging."
-  ],
+  site: "https://sattout-flix.github.io/FlixRAR/",
+  title: ["FlixRAR: برنامج فتح ملفات RAR وZIP وفك الضغط مجانًا", "FlixRAR: free RAR, ZIP and 7Z opener for Windows"],
+  about: ["برنامج مجاني بالعربية لفتح ملفات RAR وZIP و7Z وISO وضغط الملفات على ويندوز 10 و11. بلا إعلانات ولا حساب.", "Open RAR, ZIP, 7Z and ISO files and compress yours on Windows 10 and 11. Free, open source, no ads, no account."],
+  headline: ["افتح ملفات RAR وZIP واضغط ملفاتك، مجانًا", "Open RAR and ZIP files, and zip your own. Free."],
+  intro: ["يفتح 21 صيغة، منها 7Z وISO، مباشرة من قائمة الزر الأيمن. بلا إعلانات ولا نوافذ مزعجة.", "Opens 21 formats, including 7Z and ISO, right from the right\u2011click menu. No ads, no nagging."],
+  free: ["مجاني ومفتوح المصدر (GPL)", "Free and open source (GPL)"],
+  needs: ["ويندوز 10 و11 (64 بت) · حوالي 19 ميغابايت", "Windows 10 and 11 (64-bit) · about 19 MB"],
+  warning: [["قد يظهر تنبيه من ويندوز عند التثبيت.", "Windows may show a warning during setup."], ["لماذا؟", "Why?"]],
   shot: "readme/{lang}/archive.png",
   tryIt: {
     title: ["جرّبه هنا", "Try it here"],
@@ -62,13 +65,14 @@ window.APP = {
     title: ["قبل أن تنزّله", "Before you download"],
     items: [
       ["إنشاء ملفات RAR يحتاج إلى WinRAR على جهازك، لأن الصيغة مملوكة لشركتها. فتحها لا يحتاج إلى شيء.", "Making RAR files needs WinRAR on your computer, because the format belongs to its company. Opening them needs nothing."],
-      ["ملف التثبيت غير موقّع بشهادة مدفوعة. إذا ظهر SmartScreen اضغط More info ثم Run anyway.", "The setup is not signed with a paid certificate. If SmartScreen appears: More info, then Run anyway."],
+      ["قد يقول ويندوز إنه لا يعرف ملف التثبيت، لأنه غير موقّع بشهادة مدفوعة. نزّله من هنا أو من GitHub فقط، وتجد بصمته في الملف SHA256SUMS.txt في صفحة الإصدار. وللمتابعة اضغط More info ثم Run anyway.", "Windows may say it does not know the setup, because it is not signed with a paid certificate. Download it only here or from GitHub; its SHA-256 is in SHA256SUMS.txt on the release page. To go on: More info, then Run anyway."],
       ["زر التحديث لا يعمل في النسخة 1.1.1 وما قبلها. نزّل الجديدة من هنا مرة واحدة فوق القديمة.", "The update button does not work in version 1.1.1 and older. Download the new one here once, over the old one."]
     ]
   },
   faq: {
     title: ["أسئلة", "Questions"],
     items: [
+      [["كيف أفتح ملف RAR؟", "How do I open a RAR file?"], ["ثبّت FlixRAR، ثم اضغط على الملف بالزر الأيمن واختر «فتح باستخدام FlixRAR». لا تحتاج إلى WinRAR.", "Install FlixRAR, then right\u2011click the file and choose Open with FlixRAR. You don't need WinRAR."]],
       [["أين أجد القائمة في ويندوز 11؟", "Where is the menu in Windows 11?"], ["في القائمة الأولى إذا وافقت على صلاحية المسؤول أثناء التثبيت، وإلا فضمن «إظهار خيارات أخرى».", "In the first menu if you allowed administrator rights during setup, otherwise under Show more options."]],
       [["عندي أرشيف من عدة أجزاء، ماذا أفعل؟", "My archive comes in parts. What do I do?"], ["ضع الأجزاء في مجلد واحد وافتح أي جزء منها، والباقي يُقرأ وحده.", "Keep the parts in one folder and open any of them; the rest are read by themselves."]],
       [["هل أحتاج إلى حذف WinRAR؟", "Do I need to remove WinRAR?"], ["لا، يعملان معًا. ووجوده يسمح لـ FlixRAR بإنشاء ملفات RAR.", "No, they work side by side. With it there, FlixRAR can also make RAR files."]],
