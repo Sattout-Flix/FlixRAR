@@ -1934,7 +1934,7 @@ impl App {
             let found = Ok(updater::UpdateInfo {
                 current_version: VERSION.into(),
                 latest_version: "9.0.0".into(),
-                update_available: true,
+                update_available: std::env::var_os("FLIXRAR_DEMO_CURRENT").is_none(),
                 release_url: REPO.into(),
                 notes: "### العربية\n- عارض صور أسرع داخل الأرشيف\n- إصلاح سحب الملفات إلى سطح المكتب\n- خيار جديد لإغلاق نافذة التقدم\n\n### English\n- A faster image viewer\n- Dragging files out is fixed\n- A new setting for the progress window".into(),
                 installer_url: Some("demo".into()),

@@ -20,6 +20,8 @@
 
 ### [⬇ نزّل FlixRAR-windows-x64-setup.exe](https://github.com/Sattout-Flix/FlixRAR/releases/latest/download/FlixRAR-windows-x64-setup.exe)
 
+[🌐 موقع FlixRAR](https://sattout-flix.github.io/FlixRAR/)
+
 [الزر الأيمن](#من-الزر-الأيمن) · [الصيغ](#الصيغ) · [ما يفعله](#ما-يفعله) · [التثبيت](#التثبيت) · [الخصوصية](#الخصوصية) · [البناء](#ابنه-بنفسك)
 
 </div>

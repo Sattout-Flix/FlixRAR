@@ -18,6 +18,8 @@
 
 ### [⬇ Download FlixRAR-windows-x64-setup.exe](https://github.com/Sattout-Flix/FlixRAR/releases/latest/download/FlixRAR-windows-x64-setup.exe)
 
+[🌐 FlixRAR website](https://sattout-flix.github.io/FlixRAR/)
+
 [Right-click](#right-click) · [Formats](#formats) · [Features](#features) · [Install](#install) · [Privacy](#privacy) · [Build](#build-it-yourself)
 
 </div>
