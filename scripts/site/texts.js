@@ -66,7 +66,6 @@ module.exports = {
     items: [
       ["إنشاء ملفات RAR يحتاج إلى WinRAR على جهازك، لأن الصيغة مملوكة لشركتها. فتحها لا يحتاج إلى شيء.", "Making RAR files needs WinRAR on your computer, because the format belongs to its company. Opening them needs nothing."],
       ["قد يقول ويندوز إنه لا يعرف ملف التثبيت، لأنه غير موقّع بشهادة مدفوعة. نزّله من هنا أو من GitHub فقط، وتجد بصمته في الملف SHA256SUMS.txt في صفحة الإصدار. وللمتابعة اضغط More info ثم Run anyway.", "Windows may say it does not know the setup, because it is not signed with a paid certificate. Download it only here or from GitHub; its SHA-256 is in SHA256SUMS.txt on the release page. To go on: More info, then Run anyway."],
-      ["زر التحديث لا يعمل في النسخة 1.1.1 وما قبلها. نزّل الجديدة من هنا مرة واحدة فوق القديمة.", "The update button does not work in version 1.1.1 and older. Download the new one here once, over the old one."]
     ]
   },
   faq: {
