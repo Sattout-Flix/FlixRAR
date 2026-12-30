@@ -3,13 +3,13 @@
 ## 1.1.4
 
 ### العربية
-- سحب مجلد كبير من الأرشيف يبدأ فورًا وتظهر صورته مع المؤشر، وتُجهَّز ملفاته بعد إفلاته
+- سحب مجلد كبير من الأرشيف يبدأ فورًا وتظهر صورته مع المؤشر، وتُجهَّز ملفاته أثناء السحب
 - ما تحذفه من الأرشيف ينتقل إلى سلة المحذوفات، أو اختر «حذف نهائي»
 - إذا حُذف الأرشيف أو المجلد المفتوح، يعود البرنامج إلى المكان السابق أو إلى سطح المكتب
 - إذا تغيّر أرشيف مفتوح في نافذتين، تتحدّث النافذة الثانية تلقائيًا
 
 ### English
-- Dragging a big folder out of an archive starts at once, with a picture by the pointer; its files are prepared after you drop it
+- Dragging a big folder out of an archive starts at once, with a picture by the pointer; its files are prepared meanwhile
 - What you delete from an archive goes to the Recycle Bin, or choose "Delete permanently"
 - When the open archive or folder is deleted, the program goes back to the last place, or to the desktop
 - When an archive is open in two windows and one changes it, the other is updated by itself

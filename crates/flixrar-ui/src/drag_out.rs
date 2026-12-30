@@ -13,6 +13,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 type HResult = i32;
 type ULong = u32;
@@ -29,6 +30,8 @@ const CF_HDROP: u16 = 15;
 const TYMED_HGLOBAL: u32 = 1;
 const DROPEFFECT_COPY: u32 = 1;
 const MK_LBUTTON: u32 = 1;
+/// How long what is under the pointer has to say whether it takes the files.
+const ANSWER: Duration = Duration::from_millis(400);
 const GMEM_MOVEABLE_ZEROINIT: u32 = 0x0042;
 
 #[repr(C)]
@@ -88,6 +91,8 @@ struct DropSource {
     refcount: AtomicU32,
     /// What would be done with the files where the pointer is; 0 where nothing takes them.
     effect: Cell<u32>,
+    /// When the files were let go, while nothing takes them yet.
+    let_go: Cell<Option<Instant>>,
     /// Makes the files, when they are let go; false when there are none after all.
     ready: RefCell<Option<Ready>>,
 }
@@ -177,7 +182,11 @@ unsafe extern "system" fn drop_source_query_continue_drag(
     // SAFETY: `this` is a live DropSource, held by the caller until this returns.
     let source = unsafe { &*this.cast::<DropSource>() };
     if source.effect.get() == 0 {
-        return DRAGDROP_S_CANCEL;
+        // A quick hand lets go before the place it came to was asked: the drag goes on for a
+        // moment, so that it is.
+        let since = source.let_go.get().unwrap_or_else(Instant::now);
+        source.let_go.set(Some(since));
+        return if since.elapsed() < ANSWER { S_OK } else { DRAGDROP_S_CANCEL };
     }
     let ready = source.ready.borrow_mut().take();
     if ready.is_none_or(|make| make()) { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL }
@@ -445,6 +454,7 @@ pub fn do_drag(paths: &[PathBuf], picture: Option<(*mut c_void, i32, i32)>, read
             vtbl: &DROP_SOURCE_VTABLE,
             refcount: AtomicU32::new(1),
             effect: Cell::new(0),
+            let_go: Cell::new(None),
             ready: RefCell::new(ready),
         }))
         .cast::<c_void>();
@@ -472,13 +482,18 @@ mod tests {
         let made = std::rc::Rc::new(Cell::new(0));
         let let_go = |effect: u32, there: bool| {
             let count = made.clone();
-            let source = DropSource { vtbl: &DROP_SOURCE_VTABLE, refcount: AtomicU32::new(1), effect: Cell::new(0), ready: RefCell::new(Some(Box::new(move || { count.set(count.get() + 1); there }))) };
+            let source = DropSource { vtbl: &DROP_SOURCE_VTABLE, refcount: AtomicU32::new(1), effect: Cell::new(0), let_go: Cell::new(None), ready: RefCell::new(Some(Box::new(move || { count.set(count.get() + 1); there }))) };
             let this = (&raw const source).cast_mut().cast::<c_void>();
             // SAFETY: `source` lives until the last of these calls is over.
             unsafe {
                 drop_source_give_feedback(this, effect);
                 assert_eq!(drop_source_query_continue_drag(this, 0, MK_LBUTTON), S_OK);
-                drop_source_query_continue_drag(this, 0, 0)
+                let mut said = drop_source_query_continue_drag(this, 0, 0);
+                while said == S_OK {
+                    std::thread::sleep(Duration::from_millis(20));
+                    said = drop_source_query_continue_drag(this, 0, 0);
+                }
+                said
             }
         };
         assert_eq!(let_go(0, true), DRAGDROP_S_CANCEL);
@@ -538,11 +553,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A whole drag, onto a window of this test under the pointer for a moment, with files that
-    /// take a while to be made. It needs a screen, so it is run by hand: `-- --ignored`.
+    /// Whole drags, onto a window of this test under the pointer for a moment, with files that
+    /// take a while to be made. They need a screen, so they are run by hand: `-- --ignored`.
     #[test]
     #[ignore]
     fn a_whole_drag_waits_for_the_files() {
+        whole_drag(false);
+    }
+
+    /// Let go at the very moment the pointer comes over what takes the files.
+    #[test]
+    #[ignore]
+    fn a_quick_drag_is_taken_too() {
+        whole_drag(true);
+    }
+
+    fn whole_drag(quick: bool) {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use windows_sys::Win32::Foundation::POINT;
@@ -553,7 +579,10 @@ mod tests {
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let mut at = POINT { x: 0, y: 0 };
             GetCursorPos(&mut at);
-            let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), std::ptr::null(), WS_POPUP | WS_VISIBLE | 0x100, at.x - 60, at.y - 60, 120, 120, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let make = |style| CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), std::ptr::null(), WS_POPUP | 0x100 | style, at.x - 300, at.y - 300, 600, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            // Under it one that takes nothing, so that no window of another program is ever asked.
+            let under = make(WS_VISIBLE);
+            let window = make(if quick { 0 } else { WS_VISIBLE });
             let _ole = flixui::files::register(window);
             let mut keys = [0u8; 256];
             keys[1] = 0x80;
@@ -562,11 +591,13 @@ mod tests {
             unsafe extern "system" fn up(window: *mut c_void, _: u32, timer: usize, _: u32) {
                 unsafe {
                     KillTimer(window, timer);
+                    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     SetKeyboardState([0u8; 256].as_ptr());
                 }
             }
             SetTimer(window, 7, 500, Some(up));
             static MADE: AtomicBool = AtomicBool::new(false);
+            MADE.store(false, Ordering::SeqCst);
             let ready: Ready = Box::new(move || {
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(700));
@@ -579,6 +610,7 @@ mod tests {
             let told = flixui::files::take();
             flixui::files::revoke(window);
             DestroyWindow(window);
+            DestroyWindow(under);
             result.unwrap();
             assert!(MADE.load(Ordering::SeqCst), "the files were made");
             assert!(told.iter().any(|f| matches!(f, flixui::dom::Files::Drop(all, ..) if all == &["C:\\Windows"])), "and taken");

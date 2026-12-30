@@ -529,14 +529,16 @@ pub fn temp_root() -> PathBuf {
     std::env::temp_dir().join("FlixRAR")
 }
 
-/// Removes the temp folders of this run, and those left for a day by runs that ended badly.
+/// Removes the temp folders of this run, and those left for a day by runs that ended badly. What
+/// was dragged out a while ago stays for an hour: Windows may still be copying it.
 pub fn clean_temp(at_end: bool) {
     let own = format!("{}-", std::process::id());
     let Ok(all) = std::fs::read_dir(temp_root()) else { return };
     for e in all.flatten() {
         let mine = e.file_name().to_string_lossy().starts_with(&own);
-        let old = || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86_400);
-        if if mine { at_end } else { old() } {
+        let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |a| a.as_secs());
+        let dragged = e.file_name().to_string_lossy().ends_with("-drag");
+        if if mine { at_end && (!dragged || age > 600) } else { age > if dragged { 3600 } else { 86_400 } } {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }

@@ -245,6 +245,15 @@ impl Job {
     }
 }
 
+type Done = Arc<Mutex<Option<Result<(), FlixRarError>>>>;
+
+/// Files of the archive that are being dragged, while they are made.
+struct Making {
+    name: String,
+    cancel: CancelToken,
+    done: Done,
+}
+
 /// The small window an Explorer menu opens.
 pub struct Quick {
     pub name: String,
@@ -558,6 +567,14 @@ fn short_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_owned()
 }
 
+/// Files of the archive, for another program to take.
+fn unpack_for_others(opts: &ExtractOptions, listing: &ArchiveListing, tracker: &ProgressTracker, cancel: &CancelToken) -> Result<(), FlixRarError> {
+    match work::doubt(listing, opts) {
+        Some(Doubt::Bomb(_) | Doubt::Space { .. }) => Err(FlixRarError::Other("too large to drag; extract it instead".to_owned())),
+        _ => flixrar_core::extract_archive(opts, 0, tracker, cancel).map(drop),
+    }
+}
+
 fn is_temp(path: &Path) -> bool {
     path.starts_with(work::temp_root())
 }
@@ -590,8 +607,6 @@ pub struct App {
     worker: RefCell<Option<std::thread::JoinHandle<()>>>,
     /// Where a line was pressed, and whether it has been dragged off since.
     held: Cell<Option<(f32, f32, bool)>>,
-    /// Files let go outside are being made; then, whether they are there.
-    making: Cell<Option<Option<bool>>>,
     watch: Watch,
     title: RefCell<String>,
 }
@@ -662,7 +677,6 @@ impl App {
             dirty: Rc::default(),
             worker: RefCell::default(),
             held: Cell::default(),
-            making: Cell::default(),
             watch: Watch::default(),
             title: RefCell::default(),
         });
@@ -1128,9 +1142,9 @@ impl App {
                 return;
             }
         }
-        let app = self.clone();
+        let making = self.make_files(opts, listing);
         let paths = files.iter().map(|f| f.0.clone()).collect();
-        self.drag_files(paths, Some(Box::new(move || app.make_files(files, opts, listing))));
+        self.drag_files(paths, Some(making));
     }
 
     /// The chosen files of the archive: where each is to be on the disk and whether it is a
@@ -1153,38 +1167,71 @@ impl App {
         (!files.is_empty()).then_some((files, opts, listing))
     }
 
-    fn unpack(&self, files: Vec<(PathBuf, bool)>, opts: ExtractOptions, listing: Arc<ArchiveListing>) -> Option<CancelToken> {
-        let (cancel, tracker, inbox) = self.start_job(Doing::Opening, file_name(&listing.archive_path), true)?;
-        let stop = cancel.clone();
+    /// For the clipboard.
+    fn unpack(&self, files: Vec<(PathBuf, bool)>, opts: ExtractOptions, listing: Arc<ArchiveListing>) {
+        let Some((cancel, tracker, inbox)) = self.start_job(Doing::Opening, file_name(&listing.archive_path), true) else { return };
         self.work(move || {
-            let result = match work::doubt(&listing, &opts) {
-                Some(Doubt::Bomb(_) | Doubt::Space { .. }) => Err(FlixRarError::Other("too large to drag; extract it instead".to_owned())),
-                _ => flixrar_core::extract_archive(&opts, 0, &tracker, &cancel),
-            };
-            send(&inbox, Msg::Finished(Outcome::Ready(result.map(|_| files.into_iter().map(|f| f.0).filter(|p| p.exists()).collect()))));
+            let result = unpack_for_others(&opts, &listing, &tracker, &cancel);
+            send(&inbox, Msg::Finished(Outcome::Ready(result.map(|()| files.into_iter().map(|f| f.0).filter(|p| p.exists()).collect()))));
         });
-        Some(stop)
     }
 
-    /// The files were let go somewhere: they are made now, while the window goes on.
-    fn make_files(&self, files: Vec<(PathBuf, bool)>, opts: ExtractOptions, listing: Arc<ArchiveListing>) -> bool {
-        let Some(cancel) = self.unpack(files, opts, listing) else { return false };
-        self.making.set(Some(None));
-        let lives = host::wait_for(|| {
-            if host::pressed(0x1B) {
-                cancel.cancel();
+    /// The files that are dragged are made from the moment they are, so that little is left to
+    /// wait for when they are let go. Nothing of it is seen until then.
+    fn make_files(&self, opts: ExtractOptions, listing: Arc<ArchiveListing>) -> Making {
+        let cancel = CancelToken::new();
+        let done: Done = Arc::default();
+        let (inbox, stop) = (self.inbox.clone(), cancel.clone());
+        let tracker = ProgressTracker::new("", 0, 0, move |ev| if !stop.is_cancelled() { send(&inbox, Msg::Progress(ev)) });
+        let making = Making { name: file_name(&listing.archive_path), cancel: cancel.clone(), done: done.clone() };
+        self.work(move || {
+            let result = unpack_for_others(&opts, &listing, &tracker, &cancel);
+            if let (true, ExtractTarget::Custom(dir)) = (result.is_err(), &opts.target) {
+                let _ = std::fs::remove_dir_all(dir);
             }
-            self.making.get() != Some(None)
+            *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            host::wake();
         });
-        if !lives {
-            cancel.cancel();
-        }
-        self.making.take().flatten() == Some(true)
+        making
     }
 
-    /// Files go with the pointer, under a small picture; `ready` makes them when they are let go.
-    fn drag_files(self: &Rc<Self>, files: Vec<PathBuf>, ready: Option<drag_out::Ready>) {
+    /// The files were let go somewhere: what is left of them is waited for, while the window
+    /// goes on and shows how far it is.
+    fn wait_for_files(&self, making: &Making) -> bool {
+        let ended = || making.done.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if !ended() {
+            self.act(|s| s.job = Some(Job { doing: Doing::Opening, name: making.name.clone(), at: None, started: Instant::now(), cancel: making.cancel.clone(), can_pause: true }));
+            let lives = host::wait_for(|| {
+                if host::pressed(0x1B) {
+                    making.cancel.cancel();
+                }
+                ended()
+            });
+            self.act(|s| s.job = None);
+            if !lives {
+                making.cancel.cancel();
+                return false;
+            }
+        }
+        match making.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(Ok(())) => true,
+            Some(Err(e)) => {
+                self.act(|s| {
+                    let said = s.wrong(&e);
+                    s.say(said, !matches!(e, FlixRarError::Cancelled));
+                });
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Files go with the pointer, under a small picture; those of an archive are being made.
+    fn drag_files(self: &Rc<Self>, files: Vec<PathBuf>, making: Option<Making>) {
         if files.is_empty() || !host::held(0x01) {
+            if let Some(making) = making {
+                making.cancel.cancel();
+            }
             return;
         }
         let app = self.clone();
@@ -1197,7 +1244,16 @@ impl App {
                 let name = if files.len() == 1 { first } else { format!("{} {}", files.len(), l(s.lang, "items", "عناصر")) };
                 flixui::drag::picture(&name, files[0].is_dir(), s.dark())
             };
+            let making = making.map(Rc::new);
+            let ready = making.clone().map(|m| -> drag_out::Ready {
+                let app = app.clone();
+                Box::new(move || app.wait_for_files(&m))
+            });
             let result = drag_out::do_drag(&files, picture, ready);
+            // Let go where nothing takes them, they are not needed; whole, this changes nothing.
+            if let Some(making) = making {
+                making.cancel.cancel();
+            }
             files::own(false);
             app.held.set(None);
             if let Err(e) = result {
@@ -2495,10 +2551,6 @@ impl App {
 
     /// True when the small window has nothing more to say, and may close.
     fn finished(self: &Rc<Self>, outcome: Outcome) -> bool {
-        let making = matches!(outcome, Outcome::Ready(_)) && self.making.get().is_some();
-        if let (true, Outcome::Ready(result)) = (making, &outcome) {
-            self.making.set(Some(Some(result.is_ok())));
-        }
         let mut s = self.st.borrow_mut();
         let secs = |ms: u64| format!("{:.1}", ms as f64 / 1000.0);
         let lock = |s: &mut State, path: PathBuf, e: &FlixRarError, then: Then| {
@@ -2636,7 +2688,7 @@ impl App {
             Outcome::Ready(Ok(files)) => {
                 s.job = None;
                 drop(s);
-                if !making && !files.is_empty() {
+                if !files.is_empty() {
                     self.to_clipboard(&files);
                 }
                 return false;
