@@ -8,13 +8,14 @@ use crate::work::{self, Doubt};
 use crate::settings::Prefs;
 use crate::shortcuts::{self, Where};
 use crate::taskbar;
+use crate::watch::{self, Stamp, Watch};
 use crate::{context_menu, dialogs, drag_out, email, file_types, notes, settings, updater};
 use flixrar_core::{
     ArchiveDetails, ArchiveFormat, ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions,
     ExtractTarget, FlixRarError, NameEncoding, OperationSummary, PreviewContent, ProgressEvent,
     ProgressTracker,
 };
-use flixui::{host, pictures};
+use flixui::{files, host, pictures};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -88,6 +89,8 @@ pub struct Ask {
     keep: bool,
     /// What to tell when it is open; else that it is.
     say: Option<String>,
+    /// It is open and was changed by another program: what is chosen and told stays.
+    quiet: bool,
 }
 
 /// What waits for a password.
@@ -188,8 +191,10 @@ pub enum Msg {
     Comment(Option<Result<String, String>>),
     Details(PathBuf, ArchiveDetails),
     Pasted,
-    Listed(Ask, Box<Result<ArchiveListing, FlixRarError>>),
-    Items { turn: u32, folder: Option<PathBuf>, keep: bool, items: std::io::Result<Vec<Item>> },
+    Listed(Ask, Stamp, Box<Result<ArchiveListing, FlixRarError>>),
+    /// What is shown is like this on the disk now.
+    Seen(PathBuf, Stamp),
+    Items { stamp: Stamp, turn: u32, folder: Option<PathBuf>, keep: bool, items: std::io::Result<Vec<Item>> },
     Progress(ProgressEvent),
     Finished(Outcome),
     Peeked(u32, Peek),
@@ -277,6 +282,8 @@ pub struct State {
     pub folder: Option<PathBuf>,
     pub items: Vec<Item>,
     back: Vec<Place>,
+    /// What is shown, as it was on the disk when it was read.
+    seen: Stamp,
     /// Counts what was opened or read anew.
     pub turn: u32,
     asked: u32,
@@ -378,6 +385,7 @@ impl State {
             FlixRarError::Cancelled => l(self.lang, "Cancelled", "أُلغي").to_owned(),
             other if ["UnexpectedEof", "failed to fill whole buffer", "unexpected end of file", "unexpected EOF", "Could not find EOCD", "incomplete", "not complete", "out of range"].iter().any(|w| other.to_string().contains(w)) => l(self.lang, "The file is cut short, or its last part is missing.", "الملف ناقص، أو جزؤه الأخير غير موجود.").to_owned(),
             other if ["damaged", "checksum", "crc", "corrupt"].iter().any(|w| other.to_string().to_lowercase().contains(w)) => l(self.lang, "The archive is damaged, or the password is wrong.", "الأرشيف تالف، أو كلمة المرور خاطئة.").to_owned(),
+            FlixRarError::Other(what) if what == work::NOT_IN_BIN => l(self.lang, "It could not be put in the Recycle Bin, so nothing was deleted. You can delete it permanently instead.", "تعذّر نقله إلى سلة المحذوفات، فلم يُحذف شيء. يمكنك حذفه نهائيًا بدلًا من ذلك.").to_owned(),
             other => format!("{} ({})", l(self.lang, "That did not work", "لم تنجح العملية"), isolate(&other.to_string().chars().take(160).collect::<String>())),
         };
         said
@@ -394,6 +402,11 @@ impl State {
             (None, Some(dir)) => Place::Folder(dir.clone()),
             (None, None) => Place::Computer,
         }
+    }
+
+    /// The archive or the folder that is shown; nothing for the computer.
+    fn shown_path(&self) -> Option<PathBuf> {
+        self.listing.as_ref().map(|open| open.archive_path.clone()).or_else(|| self.folder.clone()).filter(|_| self.quick.is_none())
     }
 
     /// The list begins anew: another place is shown.
@@ -577,8 +590,9 @@ pub struct App {
     worker: RefCell<Option<std::thread::JoinHandle<()>>>,
     /// Where a line was pressed, and whether it has been dragged off since.
     held: Cell<Option<(f32, f32, bool)>>,
-    /// Files are being dragged out of the window: let go over it, they are not new to it.
-    dragging: Cell<bool>,
+    /// Files let go outside are being made; then, whether they are there.
+    making: Cell<Option<Option<bool>>>,
+    watch: Watch,
     title: RefCell<String>,
 }
 
@@ -605,6 +619,7 @@ impl App {
                 folder: None,
                 items: Vec::new(),
                 back: Vec::new(),
+                seen: None,
                 turn: 0,
                 asked: 0,
                 looked: 0,
@@ -647,7 +662,8 @@ impl App {
             dirty: Rc::default(),
             worker: RefCell::default(),
             held: Cell::default(),
-            dragging: Cell::default(),
+            making: Cell::default(),
+            watch: Watch::default(),
             title: RefCell::default(),
         });
         let small = |name: &Path, place: &Path| {
@@ -695,6 +711,8 @@ impl App {
                 }
             }
         }
+        let inbox = app.inbox.clone();
+        app.watch.start(move |path, stamp| send(&inbox, Msg::Seen(path, stamp)));
         app.check_update();
         app
     }
@@ -730,7 +748,7 @@ impl App {
                     return;
                 }
                 drop(s);
-                return self.ask(Ask { path, password: None, encoding: NameEncoding::Auto, dir, keep, say: None });
+                return self.ask(Ask { path, password: None, encoding: NameEncoding::Auto, dir, keep, say: None, quiet: false });
             }
             Place::Folder(path) => Some(path),
             Place::Computer => None,
@@ -746,8 +764,9 @@ impl App {
         };
         let inbox = self.inbox.clone();
         std::thread::spawn(move || {
+            let stamp = folder.as_deref().and_then(watch::stamp);
             let items = folder.as_deref().map_or_else(|| Ok(browse::home(lang)), browse::folder);
-            send(&inbox, Msg::Items { turn, folder, keep, items });
+            send(&inbox, Msg::Items { stamp, turn, folder, keep, items });
         });
     }
 
@@ -761,6 +780,47 @@ impl App {
             s.folder.clone()
         };
         self.read_folder(at, false);
+    }
+
+    /// What is shown is told to be like this on the disk: when it was read, it may have been
+    /// something else. Changed, it is read again; gone, the place before it is shown.
+    fn looked_at(&self, path: PathBuf, stamp: Stamp) {
+        let ask = {
+            let mut s = self.st.borrow_mut();
+            if s.shown_path().as_deref() != Some(path.as_path()) || s.seen == stamp {
+                return;
+            }
+            if s.job.is_some() {
+                return self.watch.again();
+            }
+            s.seen = stamp;
+            if stamp.is_none() {
+                drop(s);
+                return self.gone(&path);
+            }
+            s.listing.is_some().then(|| Ask { path, password: s.password.clone(), encoding: s.encoding, dir: s.dir.clone(), keep: false, say: None, quiet: true })
+        };
+        match ask {
+            Some(ask) => self.ask(ask),
+            None => self.reload(),
+        }
+    }
+
+    /// What was shown is not there any more: back to the last place that is, or to the desktop.
+    fn gone(&self, path: &Path) {
+        let (to, said) = {
+            let mut s = self.st.borrow_mut();
+            let last = std::iter::from_fn(|| s.back.pop()).find(|p| match p {
+                Place::Computer => true,
+                Place::Folder(dir) => dir != path && dir.is_dir(),
+                Place::Archive(file, _) => file != path && file.is_file(),
+            });
+            s.sheet = None;
+            let said = format!("{} {}", l(s.lang, "It was deleted or moved:", "حُذف أو نُقل:"), isolate(&file_name(path)));
+            (last.or_else(|| browse::own_folder("Desktop", "Desktop").map(Place::Folder)).unwrap_or(Place::Computer), said)
+        };
+        self.go(to, false);
+        self.act(|s| s.say(said, false));
     }
 
     pub fn back(&self) {
@@ -796,14 +856,15 @@ impl App {
     }
 
     pub fn list(&self, path: PathBuf, keep: bool) {
-        self.ask(Ask { path, password: None, encoding: NameEncoding::Auto, dir: String::new(), keep, say: None });
+        self.ask(Ask { path, password: None, encoding: NameEncoding::Auto, dir: String::new(), keep, say: None, quiet: false });
     }
 
     fn ask(&self, ask: Ask) {
         let inbox = self.inbox.clone();
         std::thread::spawn(move || {
+            let stamp = watch::stamp(&ask.path);
             let result = flixrar_core::list_archive_with(&ask.path, ask.password.as_deref(), ask.encoding);
-            send(&inbox, Msg::Listed(ask, Box::new(result)));
+            send(&inbox, Msg::Listed(ask, stamp, Box::new(result)));
         });
     }
 
@@ -812,7 +873,7 @@ impl App {
         let ask = {
             let s = self.st.borrow();
             let Some(open) = &s.listing else { return };
-            Ask { path: open.archive_path.clone(), password: s.password.clone(), encoding, dir: String::new(), keep: false, say: None }
+            Ask { path: open.archive_path.clone(), password: s.password.clone(), encoding, dir: String::new(), keep: false, say: None, quiet: false }
         };
         self.ask(ask);
     }
@@ -986,8 +1047,11 @@ impl App {
             }
             s.picked.iter().next().cloned()
         };
-        if let Some(first) = first {
-            self.drag(&first);
+        if first.is_none() {
+            return;
+        }
+        if let Some((files, opts, listing)) = self.to_unpack() {
+            self.unpack(files, opts, listing);
         }
     }
 
@@ -1044,44 +1108,97 @@ impl App {
             return;
         }
         if self.st.borrow().listing.is_none() {
-            return self.drag_files(entries.into_iter().map(PathBuf::from).collect());
+            return self.drag_files(entries.into_iter().map(PathBuf::from).collect(), None);
         }
-        let Ok(dir) = work::temp_dir("drag") else { return };
-        let (opts, listing) = {
-            let s = self.st.borrow();
-            (Self::entry_options(&s, entries.clone(), dir.clone(), None), s.listing.clone())
-        };
-        let (Some(mut opts), Some(listing)) = (opts, listing) else { return };
-        opts.selected_entries.extend(self.st.borrow().left_out());
-        let Some((cancel, tracker, inbox)) = self.start_job(Doing::Opening, file_name(&listing.archive_path), true) else { return };
+        // Locked: the password is asked for now, not when the files are let go.
+        {
+            let mut s = self.st.borrow_mut();
+            let s = &mut *s;
+            let Some(open) = &s.listing else { return };
+            if s.password.is_none() && open.entries.iter().any(|e| e.encrypted && flixrar_core::formats::matches_selection(&e.path, &entries)) {
+                s.sheet = Some(Sheet::Password { path: open.archive_path.clone(), typed: String::new(), wrong: false, then: Then::Know });
+                return;
+            }
+        }
+        let Some((files, opts, listing)) = self.to_unpack() else { return };
+        // Where they are let go, Windows looks for them before they are made.
+        for (file, dir) in &files {
+            let made = if *dir { std::fs::create_dir_all(file) } else { file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, "")) };
+            if made.is_err() {
+                return;
+            }
+        }
+        let app = self.clone();
+        let paths = files.iter().map(|f| f.0.clone()).collect();
+        self.drag_files(paths, Some(Box::new(move || app.make_files(files, opts, listing))));
+    }
+
+    /// The chosen files of the archive: where each is to be on the disk and whether it is a
+    /// folder, and how they get there.
+    fn to_unpack(&self) -> Option<(Vec<(PathBuf, bool)>, ExtractOptions, Arc<ArchiveListing>)> {
+        let s = self.st.borrow();
+        let listing = s.listing.clone()?;
+        let dir = work::temp_dir("drag").ok()?;
+        let mut opts = Self::entry_options(&s, s.picked.iter().cloned().collect(), dir.clone(), None)?;
+        opts.selected_entries.extend(s.left_out());
+        let folder = |p: &str| listing.entries.iter().any(|e| e.path.strip_prefix(p).is_some_and(|r| r.starts_with('/') || r.is_empty() && e.is_dir));
+        let files: Vec<_> = s
+            .picked
+            .iter()
+            .map(|p| (p, folder(p)))
+            // A file of a type that is not extracted.
+            .filter(|(p, dir)| *dir || flixrar_core::formats::matches_selection(p, &opts.selected_entries))
+            .filter_map(|(p, is_dir)| Some((flixrar_core::sanitize_extract_path(&dir, p).ok()?, is_dir)))
+            .collect();
+        (!files.is_empty()).then_some((files, opts, listing))
+    }
+
+    fn unpack(&self, files: Vec<(PathBuf, bool)>, opts: ExtractOptions, listing: Arc<ArchiveListing>) -> Option<CancelToken> {
+        let (cancel, tracker, inbox) = self.start_job(Doing::Opening, file_name(&listing.archive_path), true)?;
+        let stop = cancel.clone();
         self.work(move || {
             let result = match work::doubt(&listing, &opts) {
                 Some(Doubt::Bomb(_) | Doubt::Space { .. }) => Err(FlixRarError::Other("too large to drag; extract it instead".to_owned())),
-                _ => flixrar_core::extract_archive(&opts, 0, &tracker, &cancel).and_then(|_| {
-                    entries.iter().map(|e| flixrar_core::sanitize_extract_path(&dir, e)).collect::<Result<Vec<_>, _>>()
-                }),
+                _ => flixrar_core::extract_archive(&opts, 0, &tracker, &cancel),
             };
-            send(&inbox, Msg::Finished(Outcome::Ready(result.map(|all| all.into_iter().filter(|p| p.exists()).collect()))));
+            send(&inbox, Msg::Finished(Outcome::Ready(result.map(|_| files.into_iter().map(|f| f.0).filter(|p| p.exists()).collect()))));
         });
+        Some(stop)
     }
 
-    /// Files on the disk go with the pointer; if the button is up by now, to the clipboard.
-    fn drag_files(self: &Rc<Self>, files: Vec<PathBuf>) {
-        if files.is_empty() {
-            return;
-        }
-        if !host::held(0x01) {
-            if self.st.borrow().listing.is_none() {
-                return;
+    /// The files were let go somewhere: they are made now, while the window goes on.
+    fn make_files(&self, files: Vec<(PathBuf, bool)>, opts: ExtractOptions, listing: Arc<ArchiveListing>) -> bool {
+        let Some(cancel) = self.unpack(files, opts, listing) else { return false };
+        self.making.set(Some(None));
+        let lives = host::wait_for(|| {
+            if host::pressed(0x1B) {
+                cancel.cancel();
             }
-            return self.to_clipboard(&files);
+            self.making.get() != Some(None)
+        });
+        if !lives {
+            cancel.cancel();
+        }
+        self.making.take().flatten() == Some(true)
+    }
+
+    /// Files go with the pointer, under a small picture; `ready` makes them when they are let go.
+    fn drag_files(self: &Rc<Self>, files: Vec<PathBuf>, ready: Option<drag_out::Ready>) {
+        if files.is_empty() || !host::held(0x01) {
+            return;
         }
         let app = self.clone();
         host::outside(move || {
-            app.dragging.set(true);
+            files::own(true);
             host::let_go();
-            let result = drag_out::do_drag(&files);
-            app.dragging.set(false);
+            let picture = {
+                let s = app.st.borrow();
+                let first = file_name(&files[0]);
+                let name = if files.len() == 1 { first } else { format!("{} {}", files.len(), l(s.lang, "items", "عناصر")) };
+                flixui::drag::picture(&name, files[0].is_dir(), s.dark())
+            };
+            let result = drag_out::do_drag(&files, picture, ready);
+            files::own(false);
             app.held.set(None);
             if let Err(e) = result {
                 app.act(|s| s.say(e, true));
@@ -1456,9 +1573,10 @@ impl App {
         });
     }
 
-    pub fn delete(&self) {
+    /// Into the Recycle Bin, or `forever`.
+    pub fn delete(&self, forever: bool) {
         if let Some(Sheet::Delete(delete)) = self.take_sheet() {
-            self.change(Changes { delete, ..Changes::default() }, None);
+            self.change(Changes { delete, forever, ..Changes::default() }, None);
         }
     }
 
@@ -1503,9 +1621,21 @@ impl App {
                 return self.act(|s| s.sheet = Some(Sheet::Password { path, typed: String::new(), wrong: false, then: Then::Change(changes) }));
             }
         }
+        // What is removed is unpacked first, to go to the Recycle Bin.
+        let bin = {
+            let s = self.st.borrow();
+            let listing = s.listing.clone().filter(|_| !changes.delete.is_empty() && !changes.forever);
+            listing.map(|l| (l, ExtractOptions { archive_path: path.clone(), target: ExtractTarget::Here, password: password.clone(), selected_entries: changes.delete.clone(), overwrite: true, name_encoding: encoding }, s.lang))
+        };
         let Some((cancel, tracker, inbox)) = self.start_job(Doing::Changing, file_name(&path), !is_rar) else { return };
         self.work(move || {
-            let result = if is_rar {
+            let kept = bin.map_or(Ok(()), |(listing, opts, lang)| match work::doubt(&listing, &opts) {
+                Some(Doubt::Bomb(_) | Doubt::Space { .. }) => Err(FlixRarError::Other(work::NOT_IN_BIN.to_owned())),
+                _ => work::keep_removed(&opts, lang, &tracker, &cancel),
+            });
+            let result = if let Err(e) = kept {
+                Err(e)
+            } else if is_rar {
                 let told = inbox.clone();
                 work::change_rar(&rar, &path, &changes, password.as_deref(), &cancel, move |ev| send(&told, Msg::Progress(ev)))
             } else {
@@ -1730,7 +1860,7 @@ impl App {
     // Files from outside
 
     pub fn over(&self, on: bool) {
-        if self.st.borrow().over != on && !self.dragging.get() {
+        if self.st.borrow().over != on {
             self.act(|s| s.over = on);
         }
     }
@@ -1738,7 +1868,7 @@ impl App {
     /// Files let go on the window: one archive is opened, anything else is to be compressed.
     pub fn dropped(&self, paths: Vec<String>) {
         self.act(|s| s.over = false);
-        if self.dragging.get() || paths.is_empty() {
+        if paths.is_empty() {
             return;
         }
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -2105,6 +2235,7 @@ impl App {
             self.take(msg);
         }
         self.look();
+        self.watch.set(self.st.borrow().shown_path().as_deref());
         taskbar::show(match &self.st.borrow().job {
             Some(job) if job.shows() => taskbar::Shown::At(job.at.as_ref().map_or(0.0, |e| e.percent) as u8, job.paused()),
             _ => taskbar::Shown::Nothing,
@@ -2159,8 +2290,9 @@ impl App {
                 s.rar_path = path.display().to_string();
                 settings::save("rar_exe_path", s.rar_path.clone().into());
             }
-            Msg::Listed(ask, result) => self.listed(ask, *result),
-            Msg::Items { turn, folder, keep, items } => {
+            Msg::Listed(ask, stamp, result) => self.listed(ask, stamp, *result),
+            Msg::Seen(path, stamp) => self.looked_at(path, stamp),
+            Msg::Items { stamp, turn, folder, keep, items } => {
                 let mut s = self.st.borrow_mut();
                 // Another place was gone to since.
                 if turn < s.asked {
@@ -2179,6 +2311,7 @@ impl App {
                             settings::save("folder", folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default().into());
                         }
                         s.folder = folder;
+                        s.seen = stamp;
                         s.items = items;
                         if same {
                             s.turn += 1;
@@ -2282,18 +2415,49 @@ impl App {
         }
     }
 
-    fn listed(&self, ask: Ask, result: Result<ArchiveListing, FlixRarError>) {
+    fn listed(&self, ask: Ask, stamp: Stamp, result: Result<ArchiveListing, FlixRarError>) {
         let mut s = self.st.borrow_mut();
+        // The folder it was in may have gone with what it held.
+        let dir = |all: &ArchiveListing| {
+            let mut dir = ask.dir.as_str();
+            while !dir.is_empty() && !all.entries.iter().any(|e| e.path.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/'))) {
+                dir = dir.rsplit_once('/').map_or("", |(above, _)| above);
+            }
+            dir.to_owned()
+        };
+        if ask.quiet {
+            // Half written, it is told of again when it is whole.
+            let Ok(listing) = result else { return };
+            if s.listing.as_ref().is_none_or(|open| open.archive_path != listing.archive_path) {
+                return;
+            }
+            s.seen = stamp;
+            // Another folder may have been gone to while it was read.
+            let now = dir(&listing);
+            let now = if s.dir == ask.dir { now } else { s.dir.clone() };
+            if now != s.dir {
+                s.dir = now;
+                s.fresh();
+            }
+            let there: HashSet<&str> = listing.entries.iter().map(|e| e.path.trim_end_matches('/')).collect();
+            s.picked.retain(|p| there.iter().any(|e| e.strip_prefix(p.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/'))));
+            s.listing = Some(Arc::new(listing));
+            s.peek = None;
+            s.turn += 1;
+            s.say(String::new(), false);
+            return;
+        }
         match result {
             Ok(listing) => {
                 let name = isolate(&file_name(&listing.archive_path));
-                let said = ask.say.unwrap_or_else(|| trf_os(s.lang, "Opened {} ({} files)", &[&name, &listing.entry_count.to_string()]));
+                let said = ask.say.clone().unwrap_or_else(|| trf_os(s.lang, "Opened {} ({} files)", &[&name, &listing.entry_count.to_string()]));
                 if ask.keep {
                     let from = s.place();
                     s.back.push(from);
                 }
                 // A folder that is still being read is not to take its place.
                 s.asked += 1;
+                let now = dir(&listing);
                 let path = listing.archive_path.clone();
                 if s.prefs.recent_on && !is_temp(&path) {
                     let new = path.display().to_string();
@@ -2312,7 +2476,8 @@ impl App {
                 s.listing = Some(Arc::new(listing));
                 s.password = ask.password;
                 s.encoding = ask.encoding;
-                s.dir = ask.dir;
+                s.dir = now;
+                s.seen = stamp;
                 s.fresh();
                 s.say(said, false);
                 s.sheet = None;
@@ -2330,6 +2495,10 @@ impl App {
 
     /// True when the small window has nothing more to say, and may close.
     fn finished(self: &Rc<Self>, outcome: Outcome) -> bool {
+        let making = matches!(outcome, Outcome::Ready(_)) && self.making.get().is_some();
+        if let (true, Outcome::Ready(result)) = (making, &outcome) {
+            self.making.set(Some(Some(result.is_ok())));
+        }
         let mut s = self.st.borrow_mut();
         let secs = |ms: u64| format!("{:.1}", ms as f64 / 1000.0);
         let lock = |s: &mut State, path: PathBuf, e: &FlixRarError, then: Then| {
@@ -2396,7 +2565,8 @@ impl App {
             Outcome::Changed(path, changes, _, Err(e @ (FlixRarError::PasswordRequired | FlixRarError::InvalidPassword))) => return lock(&mut s, path, &e, Then::Change(changes)),
             Outcome::Changed(path, changes, password, Ok(())) => {
                 let said = match () {
-                    _ if !changes.delete.is_empty() => l(s.lang, "Removed from the archive.", "حُذف من الأرشيف."),
+                    _ if !changes.delete.is_empty() && changes.forever => l(s.lang, "Removed from the archive.", "حُذف من الأرشيف."),
+                    _ if !changes.delete.is_empty() => l(s.lang, "Moved from the archive to the Recycle Bin.", "نُقل من الأرشيف إلى سلة المحذوفات."),
                     _ if changes.lock => l(s.lang, "The archive is locked: it cannot be changed any more.", "قُفل الأرشيف، ولا يمكن تعديله بعد الآن."),
                     _ if changes.protect => l(s.lang, "A recovery record was added.", "أُضيف سجل الاستعادة."),
                     _ if changes.comment.is_some() => l(s.lang, "The comment was saved.", "حُفظ التعليق."),
@@ -2404,14 +2574,14 @@ impl App {
                     _ => l(s.lang, "Added to the archive.", "أُضيف إلى الأرشيف."),
                 };
                 s.job = None;
-                let ask = Ask { path, password, encoding: s.encoding, dir: s.dir.clone(), keep: false, say: Some(said.to_owned()) };
+                let ask = Ask { path, password, encoding: s.encoding, dir: s.dir.clone(), keep: false, say: Some(said.to_owned()), quiet: false };
                 drop(s);
                 self.ask(ask);
                 return false;
             }
             Outcome::Repaired(Ok((path, whole))) => {
                 s.job = None;
-                let ask = Ask { path, password: None, encoding: NameEncoding::Auto, dir: String::new(), keep: true, say: Some(if whole { l(s.lang, "Repaired. This is the repaired copy.", "أُصلح الأرشيف، وهذه النسخة المُصلحة.") } else { l(s.lang, "This copy holds what could be saved; some files are still damaged.", "هذه النسخة فيها ما أمكن إنقاذه، وبعض الملفات ما زال تالفًا.") }.to_owned()) };
+                let ask = Ask { path, password: None, encoding: NameEncoding::Auto, dir: String::new(), keep: true, say: Some(if whole { l(s.lang, "Repaired. This is the repaired copy.", "أُصلح الأرشيف، وهذه النسخة المُصلحة.") } else { l(s.lang, "This copy holds what could be saved; some files are still damaged.", "هذه النسخة فيها ما أمكن إنقاذه، وبعض الملفات ما زال تالفًا.") }.to_owned()), quiet: false };
                 drop(s);
                 self.ask(ask);
                 return false;
@@ -2466,7 +2636,9 @@ impl App {
             Outcome::Ready(Ok(files)) => {
                 s.job = None;
                 drop(s);
-                self.drag_files(files);
+                if !making && !files.is_empty() {
+                    self.to_clipboard(&files);
+                }
                 return false;
             }
             Outcome::Tested(path, _, Err(e)) if s.quick.is_none() && !matches!(e, FlixRarError::Cancelled) && !s.rar_path.trim().is_empty() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rar")) => {

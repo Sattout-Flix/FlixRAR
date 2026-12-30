@@ -450,27 +450,7 @@ pub fn run(title: &str, page: Page) {
         with(window, &held, |host| host.keep_moving(window));
         // From here only the window holds it: it goes with it.
         drop(held);
-        let mut msg: MSG = std::mem::zeroed();
-        'run: loop {
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    break 'run;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if FRAMING.get() && !timer.is_null() {
-                if MsgWaitForMultipleObjectsEx(1, &timer, u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 {
-                    FRAMING.set(false);
-                    let open = OPEN.get();
-                    if !open.is_null() {
-                        SendMessageW(open, FRAME_NOW, 0, 0);
-                    }
-                }
-            } else {
-                WaitMessage();
-            }
-        }
+        while turn() {}
         FRAMES.set(std::ptr::null_mut());
         FRAMING.set(false);
         if !timer.is_null() {
@@ -479,6 +459,48 @@ pub fn run(title: &str, page: Page) {
     }
     // Skia keeps glyphs and pictures for the next paint: there is none.
     skia_safe::graphics::purge_all_caches();
+}
+
+/// Does what messages there are, then waits for more or for the next frame; false when the
+/// program is to end.
+unsafe fn turn() -> bool {
+    let mut msg: MSG = std::mem::zeroed();
+    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+        if msg.message == WM_QUIT {
+            return false;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    let timer = FRAMES.get();
+    if FRAMING.get() && !timer.is_null() {
+        if MsgWaitForMultipleObjectsEx(1, &timer, u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 {
+            FRAMING.set(false);
+            let open = OPEN.get();
+            if !open.is_null() {
+                SendMessageW(open, FRAME_NOW, 0, 0);
+            }
+        }
+    } else {
+        WaitMessage();
+    }
+    true
+}
+
+/// Keeps the window alive until `done` says so; false when the program is to end instead. Only
+/// from what runs `outside`. The mouse is the window's again: a drag had it.
+pub fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+    unsafe {
+        ReleaseCapture();
+        while !done() {
+            if !turn() {
+                // The loop this one is in is to end, too.
+                PostQuitMessage(0);
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The window's edge and its frame, dark or light.
@@ -1200,6 +1222,11 @@ pub fn held(vk: u16) -> bool {
         return keys.contains(&vk);
     }
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk as i32) < 0 }
+}
+
+/// Whether a key is down at this moment, whichever program it is for.
+pub fn pressed(vk: u16) -> bool {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) < 0 }
 }
 
 /// For a test: the keys held from now, in place of the keyboard's.

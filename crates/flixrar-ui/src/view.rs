@@ -1102,8 +1102,8 @@ fn sheet(app: &Rc<App>, s: &State) -> Option<El> {
             div("sheet")
                 .child(words("h2", "", format!("{} ({})", l(s, "Delete from the archive?", "حذف من الأرشيف؟"), all.len())))
                 .child(words("p", "", format!("{names}{}", if all.len() > 3 { " …" } else { "" })))
-                .child(words("p", "", l(s, "This cannot be undone.", "لا يمكن التراجع عن ذلك.")))
-                .child(div("actions").child(button(app, l(s, "Delete", "حذف"), "primary", |a| a.delete())).child(close(app, s.t("Cancel"))))
+                .child(words("p", "", l(s, "It goes to the Recycle Bin, and can be restored from there.", "ينتقل إلى سلة المحذوفات، ويمكنك استعادته منها.")))
+                .child(div("actions").child(button(app, l(s, "Delete", "حذف"), "primary", |a| a.delete(false))).child(button(app, l(s, "Delete permanently", "حذف نهائي"), "", |a| a.delete(true))).child(close(app, s.t("Cancel"))))
         }
         Sheet::Rename { typed, .. } => {
             let (edit, enter) = (app.clone(), app.clone());

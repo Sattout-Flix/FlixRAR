@@ -36,6 +36,8 @@ pub struct Changes {
     /// Only for a .rar: room to repair it, and no more changes after this one.
     pub protect: bool,
     pub lock: bool,
+    /// For the window, which else puts what is removed in the Recycle Bin first.
+    pub forever: bool,
 }
 
 impl Changes {

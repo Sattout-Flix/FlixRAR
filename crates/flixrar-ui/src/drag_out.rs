@@ -2,25 +2,25 @@
 
 //! Windows drag-out.
 //!
-//! `do_drag` starts a shell drag (OLE) that carries the files as CF_HDROP.
+//! `do_drag` starts a shell drag (OLE) that carries the files as CF_HDROP. They may be made only
+//! once they are let go somewhere, so that the drag begins at once however many they are.
 //! `copy_files` puts the same list on the clipboard, as a fallback.
 //!
 //! Both must run on the UI thread: OLE needs that thread's window and message loop.
 
 use core::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 type HResult = i32;
 type ULong = u32;
 type HGlobal = *mut c_void;
+pub type Ready = Box<dyn FnOnce() -> bool>;
 
 const S_OK: HResult = 0;
 const E_NOINTERFACE: HResult = 0x8000_4002u32 as i32;
-const E_NOTIMPL: HResult = 0x8000_4001u32 as i32;
-const DV_E_FORMATETC: HResult = 0x8004_0064u32 as i32;
-const E_OUTOFMEMORY: HResult = 0x8007_000Eu32 as i32;
 const DRAGDROP_S_DROP: HResult = 0x0004_0100;
 const DRAGDROP_S_CANCEL: HResult = 0x0004_0101;
 /// Any other answer of `give_feedback` ends the drag at once.
@@ -52,6 +52,17 @@ struct StgMedium {
     p_unk_for_release: *mut c_void,
 }
 
+/// SHDRAGIMAGE; x and y are where in the picture the pointer is.
+#[repr(C)]
+struct ShDragImage {
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    picture: *mut c_void,
+    key: u32,
+}
+
 #[repr(C)]
 struct DropFiles {
     p_files: u32,
@@ -59,34 +70,6 @@ struct DropFiles {
     pt_y: i32,
     f_nc: i32,
     f_wide: i32,
-}
-
-#[repr(C)]
-struct IDataObjectVtbl {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const [u8; 16], *mut *mut c_void) -> HResult,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> ULong,
-    release: unsafe extern "system" fn(*mut c_void) -> ULong,
-    get_data:
-        unsafe extern "system" fn(*mut c_void, *const FormatEtc, *mut StgMedium) -> HResult,
-    get_data_here:
-        unsafe extern "system" fn(*mut c_void, *const FormatEtc, *mut StgMedium) -> HResult,
-    query_get_data: unsafe extern "system" fn(*mut c_void, *const FormatEtc) -> HResult,
-    get_canonical_format_etc:
-        unsafe extern "system" fn(*mut c_void, *const FormatEtc, *mut FormatEtc) -> HResult,
-    set_data:
-        unsafe extern "system" fn(*mut c_void, *const FormatEtc, *const StgMedium, i32) -> HResult,
-    enum_format_etc:
-        unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HResult,
-    d_advise: unsafe extern "system" fn(
-        *mut c_void,
-        *const FormatEtc,
-        u32,
-        *mut c_void,
-        *mut u32,
-    ) -> HResult,
-    d_unadvise: unsafe extern "system" fn(*mut c_void, u32) -> HResult,
-    enum_d_advise: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HResult,
 }
 
 #[repr(C)]
@@ -99,20 +82,14 @@ struct IDropSourceVtbl {
     give_feedback: unsafe extern "system" fn(*mut c_void, u32) -> HResult,
 }
 
-/// Our own IDataObject. It holds one CF_HDROP block, built before the drag starts.
-/// The C layout keeps the vtable pointer first, where COM looks for it.
-#[repr(C)]
-struct DataObject {
-    #[allow(dead_code)]
-    vtbl: *const IDataObjectVtbl,
-    refcount: AtomicU32,
-    data: Vec<u8>,
-}
-
 #[repr(C)]
 struct DropSource {
     vtbl: *const IDropSourceVtbl,
     refcount: AtomicU32,
+    /// What would be done with the files where the pointer is; 0 where nothing takes them.
+    effect: Cell<u32>,
+    /// Makes the files, when they are let go; false when there are none after all.
+    ready: RefCell<Option<Ready>>,
 }
 
 const IID_IUNKNOWN: [u8; 16] = [
@@ -120,6 +97,12 @@ const IID_IUNKNOWN: [u8; 16] = [
 ];
 const IID_IDATAOBJECT: [u8; 16] = [
     0x0e, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+];
+const CLSID_DRAG_DROP_HELPER: [u8; 16] = [
+    0x8a, 0x27, 0x57, 0x46, 0x1b, 0x41, 0xd2, 0x11, 0x83, 0x9a, 0x00, 0xc0, 0x4f, 0xd9, 0x18, 0xd0,
+];
+const IID_IDRAGSOURCEHELPER: [u8; 16] = [
+    0x86, 0xf7, 0x5b, 0xde, 0x7a, 0x47, 0xd2, 0x11, 0x83, 0x9d, 0x00, 0xc0, 0x4f, 0xd9, 0x18, 0xd0,
 ];
 const IID_IDROPSOURCE: [u8; 16] = [
     0x21, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
@@ -134,181 +117,6 @@ fn query_continue_result(escape_pressed: bool, left_button_down: bool) -> HResul
         S_OK
     }
 }
-
-// IDataObject
-
-unsafe extern "system" fn data_query_interface(
-    this: *mut c_void,
-    riid: *const [u8; 16],
-    ppv: *mut *mut c_void,
-) -> HResult {
-    if this.is_null() || riid.is_null() || ppv.is_null() {
-        return E_NOINTERFACE;
-    }
-    // SAFETY: COM gives valid pointers for the length of this call.
-    let requested = unsafe { &*riid };
-    if requested != &IID_IUNKNOWN && requested != &IID_IDATAOBJECT {
-        unsafe { *ppv = std::ptr::null_mut() };
-        return E_NOINTERFACE;
-    }
-    unsafe {
-        *ppv = this;
-        data_add_ref(this);
-    }
-    S_OK
-}
-
-unsafe extern "system" fn data_add_ref(this: *mut c_void) -> ULong {
-    if this.is_null() {
-        return 0;
-    }
-    // SAFETY: `this` is a live DataObject pointer.
-    let object = unsafe { &*(this.cast::<DataObject>()) };
-    object.refcount.fetch_add(1, Ordering::Relaxed) + 1
-}
-
-unsafe extern "system" fn data_release(this: *mut c_void) -> ULong {
-    if this.is_null() {
-        return 0;
-    }
-    // SAFETY: `this` is a live DataObject pointer.
-    let object = unsafe { &*(this.cast::<DataObject>()) };
-    let refs = object.refcount.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        // SAFETY: the last reference owns the Box made in `do_drag`.
-        unsafe { drop(Box::from_raw(this.cast::<DataObject>())) };
-    }
-    refs
-}
-
-unsafe extern "system" fn data_get_data(
-    this: *mut c_void,
-    format: *const FormatEtc,
-    medium: *mut StgMedium,
-) -> HResult {
-    if this.is_null() || format.is_null() || medium.is_null() {
-        return DV_E_FORMATETC;
-    }
-    // SAFETY: COM gives valid pointers, and `this` is a live DataObject.
-    let wanted = unsafe { &*format };
-    if wanted.cf_format != CF_HDROP || wanted.tymed != TYMED_HGLOBAL {
-        return DV_E_FORMATETC;
-    }
-    let object = unsafe { &*(this.cast::<DataObject>()) };
-    let hglobal = hglobal_from_bytes(&object.data);
-    if hglobal.is_null() {
-        return E_OUTOFMEMORY;
-    }
-    // SAFETY: the caller gives writable space for one STGMEDIUM.
-    unsafe {
-        medium.write(StgMedium {
-            tymed: TYMED_HGLOBAL,
-            u: StgMediumUnion { h_global: hglobal },
-            p_unk_for_release: std::ptr::null_mut(),
-        });
-    }
-    S_OK
-}
-
-unsafe extern "system" fn data_get_data_here(
-    _this: *mut c_void,
-    _format: *const FormatEtc,
-    _medium: *mut StgMedium,
-) -> HResult {
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_query_get_data(
-    _this: *mut c_void,
-    format: *const FormatEtc,
-) -> HResult {
-    if format.is_null() {
-        return DV_E_FORMATETC;
-    }
-    // SAFETY: checked above.
-    let wanted = unsafe { &*format };
-    if wanted.cf_format == CF_HDROP && wanted.tymed == TYMED_HGLOBAL {
-        S_OK
-    } else {
-        DV_E_FORMATETC
-    }
-}
-
-unsafe extern "system" fn data_get_canonical_format_etc(
-    _this: *mut c_void,
-    _format: *const FormatEtc,
-    _out: *mut FormatEtc,
-) -> HResult {
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_set_data(
-    _this: *mut c_void,
-    _format: *const FormatEtc,
-    _medium: *const StgMedium,
-    _release: i32,
-) -> HResult {
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_enum_format_etc(
-    _this: *mut c_void,
-    direction: u32,
-    out: *mut *mut c_void,
-) -> HResult {
-    const DATADIR_GET: u32 = 1;
-    if direction == DATADIR_GET && !out.is_null() {
-        let format = FormatEtc { cf_format: CF_HDROP, ptd: std::ptr::null(), dw_aspect: 1, lindex: -1, tymed: TYMED_HGLOBAL };
-        // SAFETY: Windows copies the one format, and `out` is writable. Browsers ask for this list.
-        return unsafe { SHCreateStdEnumFmtEtc(1, &format, out) };
-    }
-    if !out.is_null() {
-        // SAFETY: checked above.
-        unsafe { *out = std::ptr::null_mut() };
-    }
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_advise(
-    _this: *mut c_void,
-    _format: *const FormatEtc,
-    _flags: u32,
-    _sink: *mut c_void,
-    _connection: *mut u32,
-) -> HResult {
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_unadvise(_this: *mut c_void, _connection: u32) -> HResult {
-    E_NOTIMPL
-}
-
-unsafe extern "system" fn data_enum_advise(
-    _this: *mut c_void,
-    out: *mut *mut c_void,
-) -> HResult {
-    if !out.is_null() {
-        // SAFETY: checked above.
-        unsafe { *out = std::ptr::null_mut() };
-    }
-    E_NOTIMPL
-}
-
-static DATA_VTABLE: IDataObjectVtbl = IDataObjectVtbl {
-    query_interface: data_query_interface,
-    add_ref: data_add_ref,
-    release: data_release,
-    get_data: data_get_data,
-    get_data_here: data_get_data_here,
-    query_get_data: data_query_get_data,
-    get_canonical_format_etc: data_get_canonical_format_etc,
-    set_data: data_set_data,
-    enum_format_etc: data_enum_format_etc,
-    d_advise: data_advise,
-    d_unadvise: data_unadvise,
-    enum_d_advise: data_enum_advise,
-};
 
 // IDropSource
 
@@ -358,17 +166,29 @@ unsafe extern "system" fn drop_source_release(this: *mut c_void) -> ULong {
 }
 
 unsafe extern "system" fn drop_source_query_continue_drag(
-    _this: *mut c_void,
+    this: *mut c_void,
     escape_pressed: i32,
     key_state: u32,
 ) -> HResult {
-    query_continue_result(escape_pressed != 0, key_state & MK_LBUTTON != 0)
+    let result = query_continue_result(escape_pressed != 0, key_state & MK_LBUTTON != 0);
+    if result != DRAGDROP_S_DROP {
+        return result;
+    }
+    // SAFETY: `this` is a live DropSource, held by the caller until this returns.
+    let source = unsafe { &*this.cast::<DropSource>() };
+    if source.effect.get() == 0 {
+        return DRAGDROP_S_CANCEL;
+    }
+    let ready = source.ready.borrow_mut().take();
+    if ready.is_none_or(|make| make()) { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL }
 }
 
 unsafe extern "system" fn drop_source_give_feedback(
-    _this: *mut c_void,
-    _effect: u32,
+    this: *mut c_void,
+    effect: u32,
 ) -> HResult {
+    // SAFETY: `this` is a live DropSource.
+    unsafe { &*this.cast::<DropSource>() }.effect.set(effect);
     DRAGDROP_S_USEDEFAULTCURSORS
 }
 
@@ -384,6 +204,7 @@ static DROP_SOURCE_VTABLE: IDropSourceVtbl = IDropSourceVtbl {
 unsafe extern "system" {
     fn OleInitialize(pvreserved: *mut c_void) -> HResult;
     fn OleUninitialize();
+    fn CoCreateInstance(class: *const [u8; 16], outer: *mut c_void, context: u32, iid: *const [u8; 16], out: *mut *mut c_void) -> HResult;
     fn DoDragDrop(
         pdataobj: *mut c_void,
         pdropsource: *mut c_void,
@@ -392,10 +213,15 @@ unsafe extern "system" {
     ) -> HResult;
 }
 
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn DeleteObject(object: *mut c_void) -> i32;
+}
+
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn DragQueryFileW(drop: *mut c_void, file: u32, name: *mut u16, room: u32) -> u32;
-    fn SHCreateStdEnumFmtEtc(count: u32, formats: *const FormatEtc, out: *mut *mut c_void) -> HResult;
+    fn SHCreateDataObject(folder: *const c_void, count: u32, items: *const c_void, inner: *mut c_void, iid: *const [u8; 16], out: *mut *mut c_void) -> HResult;
 }
 
 #[link(name = "user32")]
@@ -550,35 +376,83 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// A shell data object with the files, as Explorer has them; it also keeps the picture.
+unsafe fn data_object(bytes: &[u8]) -> Result<*mut c_void, String> {
+    let mut data = std::ptr::null_mut();
+    // SAFETY: `data` is writable, and the object made is released by the caller.
+    unsafe {
+        if SHCreateDataObject(std::ptr::null(), 0, std::ptr::null(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut data) < 0 || data.is_null() {
+            return Err("SHCreateDataObject failed".to_owned());
+        }
+        let list = hglobal_from_bytes(bytes);
+        let format = FormatEtc { cf_format: CF_HDROP, ptd: std::ptr::null(), dw_aspect: 1, lindex: -1, tymed: TYMED_HGLOBAL };
+        let medium = StgMedium { tymed: TYMED_HGLOBAL, u: StgMediumUnion { h_global: list }, p_unk_for_release: std::ptr::null_mut() };
+        let set: unsafe extern "system" fn(*mut c_void, *const FormatEtc, *const StgMedium, i32) -> HResult = std::mem::transmute(method(data, 7));
+        // The object owns the list from here.
+        if list.is_null() || set(data, &format, &medium, 1) < 0 {
+            GlobalFree(list);
+            release(data);
+            return Err("SetData failed".to_owned());
+        }
+    }
+    Ok(data)
+}
+
+/// A method of a COM object, by its place in the table.
+unsafe fn method(object: *mut c_void, n: usize) -> *const c_void {
+    // SAFETY: a COM object begins with a pointer to its table, which has that many methods.
+    unsafe { *(*object.cast::<*const *const c_void>()).add(n) }
+}
+
+unsafe fn release(object: *mut c_void) {
+    // SAFETY: Release is the third method of every COM object.
+    unsafe {
+        let release: unsafe extern "system" fn(*mut c_void) -> ULong = std::mem::transmute(method(object, 2));
+        release(object);
+    }
+}
+
+/// The picture goes with the pointer. Without it the drag is as good, so nothing is told.
+unsafe fn put_picture(data: *mut c_void, (picture, w, h): (*mut c_void, i32, i32)) {
+    // SAFETY: the helper takes the picture when it says so; else it is still ours to delete.
+    unsafe {
+        let mut helper = std::ptr::null_mut();
+        if CoCreateInstance(&CLSID_DRAG_DROP_HELPER, std::ptr::null_mut(), 1, &IID_IDRAGSOURCEHELPER, &mut helper) >= 0 && !helper.is_null() {
+            let image = ShDragImage { width: w, height: h, x: -12, y: -8, picture, key: 0xFFFF_FFFF };
+            let set: unsafe extern "system" fn(*mut c_void, *const ShDragImage, *mut c_void) -> HResult = std::mem::transmute(method(helper, 3));
+            let taken = set(helper, &image, data) >= 0;
+            release(helper);
+            if taken {
+                return;
+            }
+        }
+        DeleteObject(picture);
+    }
+}
+
 /// Starts a shell drag of the files. Call this on the UI thread.
-pub fn do_drag(paths: &[PathBuf]) -> Result<(), String> {
+pub fn do_drag(paths: &[PathBuf], picture: Option<(*mut c_void, i32, i32)>, ready: Option<Ready>) -> Result<(), String> {
     let bytes = make_hdrop(paths)?;
     let _apartment = OleApartment::initialize()?;
 
-    // SAFETY: the data object and drop source are Box-owned, and COM refcounts
-    // them; each reference we take is released before this function returns.
+    // SAFETY: COM refcounts both objects; each reference we take is released before this returns.
     unsafe {
-        let data_object = Box::into_raw(Box::new(DataObject {
-            vtbl: &DATA_VTABLE,
-            refcount: AtomicU32::new(1),
-            data: bytes,
-        }))
-        .cast::<c_void>();
+        let data = data_object(&bytes)?;
+        if let Some(picture) = picture {
+            put_picture(data, picture);
+        }
         let source = Box::into_raw(Box::new(DropSource {
             vtbl: &DROP_SOURCE_VTABLE,
             refcount: AtomicU32::new(1),
+            effect: Cell::new(0),
+            ready: RefCell::new(ready),
         }))
         .cast::<c_void>();
 
         let mut effect = 0;
-        let result = DoDragDrop(
-            data_object,
-            source,
-            DROPEFFECT_COPY,
-            &mut effect,
-        );
+        let result = DoDragDrop(data, source, DROPEFFECT_COPY, &mut effect);
 
-        data_release(data_object);
+        release(data);
         drop_source_release(source);
 
         if result < 0 {
@@ -591,6 +465,152 @@ pub fn do_drag(paths: &[PathBuf]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// The files are made when they are let go where they are taken, and only then.
+    #[test]
+    fn files_are_made_when_let_go() {
+        use super::*;
+        let made = std::rc::Rc::new(Cell::new(0));
+        let let_go = |effect: u32, there: bool| {
+            let count = made.clone();
+            let source = DropSource { vtbl: &DROP_SOURCE_VTABLE, refcount: AtomicU32::new(1), effect: Cell::new(0), ready: RefCell::new(Some(Box::new(move || { count.set(count.get() + 1); there }))) };
+            let this = (&raw const source).cast_mut().cast::<c_void>();
+            // SAFETY: `source` lives until the last of these calls is over.
+            unsafe {
+                drop_source_give_feedback(this, effect);
+                assert_eq!(drop_source_query_continue_drag(this, 0, MK_LBUTTON), S_OK);
+                drop_source_query_continue_drag(this, 0, 0)
+            }
+        };
+        assert_eq!(let_go(0, true), DRAGDROP_S_CANCEL);
+        assert_eq!(made.get(), 0);
+        assert_eq!(let_go(DROPEFFECT_COPY, true), DRAGDROP_S_DROP);
+        assert_eq!(let_go(DROPEFFECT_COPY, false), DRAGDROP_S_CANCEL);
+        assert_eq!(made.get(), 2);
+    }
+
+    /// A folder of Windows takes a big folder of which nothing is there until it is let go.
+    #[test]
+    fn a_folder_takes_what_is_made_when_let_go() {
+        use super::*;
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHCreateItemFromParsingName(name: *const u16, context: *mut c_void, iid: *const [u8; 16], out: *mut *mut c_void) -> HResult;
+        }
+        const IID_ISHELLITEM: [u8; 16] = [0x1e, 0x6d, 0x82, 0x43, 0x18, 0xe7, 0xee, 0x42, 0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe];
+        const BHID_SFUIOBJECT: [u8; 16] = [0x25, 0xe2, 0x81, 0x39, 0x59, 0xf5, 0xd3, 0x11, 0x8e, 0x3a, 0x00, 0xc0, 0x4f, 0x68, 0x37, 0xd5];
+        const IID_IDROPTARGET: [u8; 16] = [0x22, 0x01, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+        let dir = std::env::temp_dir().join(format!("flixrar-drop-{}", std::process::id()));
+        let (from, to) = (dir.join("from/مجلد"), dir.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let _ole = OleApartment::initialize().unwrap();
+        // SAFETY: each object is used by the table of its own interface, and released once.
+        unsafe {
+            let data = data_object(&make_hdrop(&[from.clone()]).unwrap()).unwrap();
+            let name: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
+            let (mut item, mut target) = (std::ptr::null_mut(), std::ptr::null_mut());
+            assert_eq!(SHCreateItemFromParsingName(name.as_ptr(), std::ptr::null_mut(), &IID_ISHELLITEM, &mut item), S_OK);
+            let bind: unsafe extern "system" fn(*mut c_void, *mut c_void, *const [u8; 16], *const [u8; 16], *mut *mut c_void) -> HResult = std::mem::transmute(method(item, 3));
+            let bound = bind(item, std::ptr::null_mut(), &BHID_SFUIOBJECT, &IID_IDROPTARGET, &mut target);
+            assert_eq!(bound, S_OK, "0x{bound:08x}");
+            // POINTL goes by value, as eight bytes.
+            type Take = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u64, *mut u32) -> HResult;
+            let (enter, let_go): (Take, Take) = (std::mem::transmute(method(target, 3)), std::mem::transmute(method(target, 6)));
+            let mut effect = DROPEFFECT_COPY;
+            assert_eq!(enter(target, data, MK_LBUTTON, 0, &mut effect), S_OK);
+            assert_eq!(effect, DROPEFFECT_COPY, "taken before the files are there");
+            for n in 0..300 {
+                std::fs::create_dir_all(from.join(format!("d{}", n % 9))).unwrap();
+                std::fs::write(from.join(format!("d{}/{n}.txt", n % 9)), "x").unwrap();
+            }
+            assert_eq!(let_go(target, data, 0, 0, &mut effect), S_OK);
+            for object in [target, item, data] {
+                release(object);
+            }
+        }
+        // Windows may go on copying after it took them.
+        let count = || (0..9).filter_map(|d| std::fs::read_dir(to.join(format!("مجلد/d{d}"))).ok()).map(Iterator::count).sum::<usize>();
+        let began = std::time::Instant::now();
+        while count() < 300 && began.elapsed().as_secs() < 15 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(count(), 300);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A whole drag, onto a window of this test under the pointer for a moment, with files that
+    /// take a while to be made. It needs a screen, so it is run by hand: `-- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_whole_drag_waits_for_the_files() {
+        use super::*;
+        use std::sync::atomic::AtomicBool;
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        // SAFETY: the window and the keys are of this thread alone.
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let mut at = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut at);
+            let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), std::ptr::null(), WS_POPUP | WS_VISIBLE | 0x100, at.x - 60, at.y - 60, 120, 120, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let _ole = flixui::files::register(window);
+            let mut keys = [0u8; 256];
+            keys[1] = 0x80;
+            SetKeyboardState(keys.as_ptr());
+            // Lets go after a while: a timer of this thread, which the drag's own loop runs.
+            unsafe extern "system" fn up(window: *mut c_void, _: u32, timer: usize, _: u32) {
+                unsafe {
+                    KillTimer(window, timer);
+                    SetKeyboardState([0u8; 256].as_ptr());
+                }
+            }
+            SetTimer(window, 7, 500, Some(up));
+            static MADE: AtomicBool = AtomicBool::new(false);
+            let ready: Ready = Box::new(move || {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    MADE.store(true, Ordering::SeqCst);
+                });
+                SetTimer(window, 8, 20, None);
+                flixui::host::wait_for(|| MADE.load(Ordering::SeqCst))
+            });
+            let result = do_drag(&[PathBuf::from("C:\\Windows")], flixui::drag::picture("Windows", true, true), Some(ready));
+            let told = flixui::files::take();
+            flixui::files::revoke(window);
+            DestroyWindow(window);
+            result.unwrap();
+            assert!(MADE.load(Ordering::SeqCst), "the files were made");
+            assert!(told.iter().any(|f| matches!(f, flixui::dom::Files::Drop(all, ..) if all == &["C:\\Windows"])), "and taken");
+        }
+    }
+
+    /// Windows' own object gives back the list it was given, and takes the picture.
+    #[test]
+    fn the_object_holds_files_and_picture() {
+        use super::*;
+        let _ole = OleApartment::initialize().unwrap();
+        let bytes = make_hdrop(&[PathBuf::from("C:\\a\\صور")]).unwrap();
+        // SAFETY: as in `do_drag`; the list is read while it is locked, then freed.
+        unsafe {
+            let data = data_object(&bytes).unwrap();
+            put_picture(data, flixui::drag::picture("صور", true, true).unwrap());
+            let format = FormatEtc { cf_format: CF_HDROP, ptd: std::ptr::null(), dw_aspect: 1, lindex: -1, tymed: TYMED_HGLOBAL };
+            let mut medium: StgMedium = std::mem::zeroed();
+            let get: unsafe extern "system" fn(*mut c_void, *const FormatEtc, *mut StgMedium) -> HResult = std::mem::transmute(method(data, 3));
+            assert_eq!(get(data, &format, &mut medium), S_OK);
+            let list = GlobalLock(medium.u.h_global);
+            assert_eq!(std::slice::from_raw_parts(list.cast::<u8>(), bytes.len()), bytes);
+            GlobalUnlock(medium.u.h_global);
+            GlobalFree(medium.u.h_global);
+            let name: Vec<u16> = "DragImageBits\0".encode_utf16().collect();
+            let kind = windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(name.as_ptr());
+            let ask: unsafe extern "system" fn(*mut c_void, *const FormatEtc) -> HResult = std::mem::transmute(method(data, 5));
+            assert_eq!(ask(data, &FormatEtc { cf_format: kind as u16, ..format }), S_OK);
+            release(data);
+        }
+    }
+
     use super::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK, make_hdrop, query_continue_result};
 
     /// In a process of its own, with a clipboard of its own: the user's is left alone.

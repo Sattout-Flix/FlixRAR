@@ -8,6 +8,7 @@ mod arabic;
 mod context_menu;
 mod dialogs;
 mod drag_out;
+mod watch;
 mod email;
 #[allow(dead_code)]
 mod file_types;

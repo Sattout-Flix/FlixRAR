@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{HWND, POINT, POINTL};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows_sys::Win32::UI::Shell::DragQueryFileW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
@@ -23,7 +23,7 @@ thread_local! {
 }
 
 /// What the files did since the window was told, in pixels of the window.
-pub(crate) fn take() -> Vec<Files> {
+pub fn take() -> Vec<Files> {
     TOLD.with(|t| t.borrow_mut().drain(..).collect())
 }
 
@@ -49,6 +49,8 @@ struct Target {
     window: HWND,
     /// What is dragged holds files.
     files: Cell<bool>,
+    /// Shows the picture of what is dragged over the window, as Explorer does (IDropTargetHelper).
+    helper: Cell<*mut c_void>,
 }
 
 static VTBL: Vtbl = Vtbl { query_interface, add_ref, release, drag_enter, drag_over, drag_leave, drop: dropped };
@@ -67,7 +69,7 @@ extern "system" {
 }
 
 /// OLE begun on this thread, ended when it goes: after the window did.
-pub(crate) struct Ole(bool);
+pub struct Ole(bool);
 
 impl Drop for Ole {
     fn drop(&mut self) {
@@ -78,10 +80,10 @@ impl Drop for Ole {
 }
 
 /// The window takes files dropped on it, while OLE is there.
-pub(crate) fn register(window: HWND) -> Ole {
+pub fn register(window: HWND) -> Ole {
     unsafe {
         let ole = Ole(OleInitialize(std::ptr::null()) >= 0);
-        let target = Box::into_raw(Box::new(Target { vtbl: &VTBL, refs: Cell::new(1), window, files: Cell::new(false) }));
+        let target = Box::into_raw(Box::new(Target { vtbl: &VTBL, refs: Cell::new(1), window, files: Cell::new(false), helper: Cell::new(helper()) }));
         RegisterDragDrop(window, target.cast());
         // OLE keeps its own hold on it while the window takes files.
         release(target);
@@ -90,7 +92,7 @@ pub(crate) fn register(window: HWND) -> Ole {
 }
 
 /// The window is going: it takes no more.
-pub(crate) fn revoke(window: HWND) {
+pub fn revoke(window: HWND) {
     unsafe { RevokeDragDrop(window) };
 }
 
@@ -120,9 +122,51 @@ unsafe extern "system" fn release(this: *mut Target) -> u32 {
         t.refs.get()
     };
     if left == 0 {
-        drop(Box::from_raw(this));
+        let t = Box::from_raw(this);
+        if !t.helper.get().is_null() {
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(method(t.helper.get(), 2));
+            release(t.helper.get());
+        }
     }
     left
+}
+
+thread_local! {
+    static OWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Files are being dragged out of this window: they are not new to it, and it does not take them.
+pub fn own(on: bool) {
+    OWN.set(on);
+}
+
+unsafe fn helper() -> *mut c_void {
+    const CLASS: GUID = GUID::from_u128(0x4657278a_411b_11d2_839a_00c04fd918d0);
+    const HELPER: GUID = GUID::from_u128(0x4657278b_411b_11d2_839a_00c04fd918d0);
+    let mut made = std::ptr::null_mut();
+    CoCreateInstance(&CLASS, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &HELPER, &mut made);
+    made
+}
+
+/// A method of a COM object, by its place in the table.
+unsafe fn method(object: *mut c_void, n: usize) -> usize {
+    *(*(object as *const *const usize)).add(n)
+}
+
+/// Tells the helper that something came (3), moves (5) or was let go (6), or that it left (4).
+unsafe fn show(t: &Target, what: usize, data: *mut c_void, at: POINTL, effect: u32) {
+    let h = t.helper.get();
+    if h.is_null() {
+        return;
+    }
+    let at = POINT { x: at.x, y: at.y };
+    let m = method(h, what);
+    match what {
+        3 => std::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void, HWND, *mut c_void, *const POINT, u32) -> HRESULT>(m)(h, t.window, data, &at, effect),
+        4 => std::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void) -> HRESULT>(m)(h),
+        5 => std::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void, *const POINT, u32) -> HRESULT>(m)(h, &at, effect),
+        _ => std::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void, *mut c_void, *const POINT, u32) -> HRESULT>(m)(h, data, &at, effect),
+    };
 }
 
 /// Whether what is dragged holds files: it gives them as CF_HDROP.
@@ -172,8 +216,9 @@ unsafe fn tell(t: &Target, what: impl FnOnce(f32, f32) -> Files, at: POINTL) {
 
 unsafe extern "system" fn drag_enter(this: *mut Target, data: *mut c_void, _keys: u32, at: POINTL, effect: *mut u32) -> HRESULT {
     let t = &*this;
-    t.files.set(has_files(data));
+    t.files.set(!OWN.get() && has_files(data));
     *effect = if t.files.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+    show(t, 3, data, at, *effect);
     if t.files.get() {
         tell(t, Files::Over, at);
     }
@@ -183,6 +228,7 @@ unsafe extern "system" fn drag_enter(this: *mut Target, data: *mut c_void, _keys
 unsafe extern "system" fn drag_over(this: *mut Target, _keys: u32, at: POINTL, effect: *mut u32) -> HRESULT {
     let t = &*this;
     *effect = if t.files.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+    show(t, 5, std::ptr::null_mut(), at, *effect);
     if t.files.get() {
         tell(t, Files::Over, at);
     }
@@ -191,6 +237,7 @@ unsafe extern "system" fn drag_over(this: *mut Target, _keys: u32, at: POINTL, e
 
 unsafe extern "system" fn drag_leave(this: *mut Target) -> HRESULT {
     let t = &*this;
+    show(t, 4, std::ptr::null_mut(), POINTL { x: 0, y: 0 }, 0);
     if t.files.replace(false) {
         TOLD.with(|told| told.borrow_mut().push_back(Files::Leave));
         SendMessageW(t.window, FILES, 0, 0);
@@ -200,6 +247,7 @@ unsafe extern "system" fn drag_leave(this: *mut Target) -> HRESULT {
 
 unsafe extern "system" fn dropped(this: *mut Target, data: *mut c_void, _keys: u32, at: POINTL, effect: *mut u32) -> HRESULT {
     let t = &*this;
+    show(t, 6, data, at, if t.files.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE });
     if !t.files.replace(false) {
         *effect = DROPEFFECT_NONE;
         return 0;

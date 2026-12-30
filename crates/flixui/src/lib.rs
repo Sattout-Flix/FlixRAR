@@ -14,5 +14,6 @@ pub mod scene;
 pub mod host;
 pub mod controls;
 pub mod files;
+pub mod drag;
 pub mod tip;
 pub mod pictures;

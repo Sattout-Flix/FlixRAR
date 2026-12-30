@@ -1,6 +1,7 @@
 //! Work on archives that runs on threads of its own, and what is asked before it.
 use crate::browse;
-use flixrar_core::{ArchiveFormat, 
+use crate::i18n::Language;
+use flixrar_core::{ExtractTarget, ProgressTracker, ArchiveFormat, 
     ArchiveListing, CancelToken, Changes, CompressionLevel, CreateOptions, ExtractOptions, FlixRarError,
     OperationSummary, ProgressEvent,
 };
@@ -495,6 +496,26 @@ pub fn recycle(paths: &[PathBuf]) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
 }
 
+/// What is about to be removed from an archive goes to the Recycle Bin: it is extracted beside the
+/// archive, where Windows puts it when it is restored, and thrown away from there.
+pub fn keep_removed(opts: &ExtractOptions, lang: Language, tracker: &ProgressTracker, cancel: &CancelToken) -> Result<(), FlixRarError> {
+    let dir = opts.archive_path.parent().unwrap_or(Path::new("."));
+    let name = opts.archive_path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let word = if lang == Language::Ar { "محذوفات" } else { "deleted" };
+    let place = (1..).map(|n| dir.join(if n == 1 { format!("{name} ({word})") } else { format!("{name} ({word} {n})") })).find(|p| !p.exists()).unwrap_or_default();
+    std::fs::create_dir(&place)?;
+    let opts = ExtractOptions { target: ExtractTarget::Custom(place.clone()), ..opts.clone() };
+    let result = flixrar_core::extract_archive(&opts, 0, tracker, cancel).and_then(|_| {
+        let files = opts.selected_entries.iter().map(|e| flixrar_core::sanitize_extract_path(&place, e)).collect::<Result<Vec<_>, _>>()?;
+        cancel.check()?;
+        if files.iter().all(|f| f.exists()) && recycle(&files) { Ok(()) } else { Err(FlixRarError::Other(NOT_IN_BIN.to_owned())) }
+    });
+    let _ = std::fs::remove_dir_all(&place);
+    result
+}
+
+pub const NOT_IN_BIN: &str = "not in the Recycle Bin";
+
 /// Temp folders of this run: `open` for files opened from archives, `drag` for dragged ones.
 pub fn temp_dir(what: &str) -> std::io::Result<PathBuf> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -617,6 +638,24 @@ mod tests {
         assert!(copy_into(&[dir.join("a.txt")], &dir));
         // Beside it, under another name.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_removed_goes_to_the_bin_and_leaves_nothing_beside() {
+        let dir = std::env::temp_dir().join(format!("flixrar-removed-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/flixrar-test.txt"), "x").unwrap();
+        let zip = dir.join("x.zip");
+        let none = CancelToken::new();
+        let tracker = ProgressTracker::new("", 0, 0, |_| {});
+        flixrar_core::create_archive(&CreateOptions { inputs: vec![dir.join("in")], output_path: zip.clone(), format: ArchiveFormat::Zip, level: CompressionLevel::Store, password: None, threads: 0, volume_size: None }, &tracker, &none).unwrap();
+        let mut opts = ExtractOptions { archive_path: zip, target: ExtractTarget::Here, password: None, selected_entries: vec!["in/flixrar-test.txt".into()], overwrite: true, name_encoding: Default::default() };
+        keep_removed(&opts, Language::En, &tracker, &none).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        opts.selected_entries = vec!["in/none".into()];
+        assert!(keep_removed(&opts, Language::En, &tracker, &none).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
