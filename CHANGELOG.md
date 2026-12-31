@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.5
+
+### العربية
+- حدّد الملفات بسحب مربع بالماوس كما في ويندوز، مع Ctrl وShift، والقائمة تتمرّر عند طرفها
+- اسحب الملف غير المحدد من اسمه أو أيقونته لنقله
+
+### English
+- Choose files by dragging a rectangle with the mouse, as in Windows, with Ctrl and Shift; the list scrolls at its edge
+- Drag a file that is not chosen by its name or icon to move it
+
 ## 1.1.4
 
 ### العربية
