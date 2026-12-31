@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.6
+
+### العربية
+- احذف الملفات والمجلدات من تصفّح الجهاز بزر «حذف» أو مفتاح Delete، إلى سلة المحذوفات أو نهائيًا
+
+### English
+- Delete files and folders while browsing the computer, with the Delete button or key, to the Recycle Bin or permanently
+
 ## 1.1.5
 
 ### العربية

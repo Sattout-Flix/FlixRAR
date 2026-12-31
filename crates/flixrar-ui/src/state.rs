@@ -201,6 +201,8 @@ pub enum Msg {
     Picture(u32, Option<String>, Result<(String, (i32, i32)), FlixRarError>),
     Mailed(PathBuf, Result<(), String>),
     Look,
+    /// Files of a folder were deleted, or some were not; for good or to the Recycle Bin.
+    Erased(bool, bool),
     Update(Result<updater::UpdateInfo, String>),
     Downloaded(u64),
     Installed(Result<(), String>),
@@ -1646,8 +1648,13 @@ impl App {
 
     pub fn ask_delete(&self) {
         self.act(|s| {
-            if s.can_change() && !s.picked.is_empty() {
-                let mut all: Vec<String> = s.picked.iter().cloned().collect();
+            // In an archive, or files of a folder of the computer; never a drive.
+            let mut all: Vec<String> = match &s.listing {
+                Some(_) if s.can_change() => s.picked.iter().cloned().collect(),
+                None if s.folder.is_some() => s.items.iter().filter(|i| i.kind != Kind::Drive && s.picked.contains(i.path.to_string_lossy().as_ref())).map(|i| i.path.display().to_string()).collect(),
+                _ => Vec::new(),
+            };
+            if !all.is_empty() {
                 all.sort();
                 s.sheet = Some(Sheet::Delete(all));
             }
@@ -1665,7 +1672,15 @@ impl App {
     /// Into the Recycle Bin, or `forever`.
     pub fn delete(&self, forever: bool) {
         if let Some(Sheet::Delete(delete)) = self.take_sheet() {
-            self.change(Changes { delete, forever, ..Changes::default() }, None);
+            if self.st.borrow().listing.is_some() {
+                return self.change(Changes { delete, forever, ..Changes::default() }, None);
+            }
+            // A big folder takes a while: the window goes on meanwhile.
+            let inbox = self.inbox.clone();
+            std::thread::spawn(move || {
+                let paths: Vec<PathBuf> = delete.into_iter().map(PathBuf::from).collect();
+                send(&inbox, Msg::Erased(work::erase(&paths, forever), forever));
+            });
         }
     }
 
@@ -2351,6 +2366,17 @@ impl App {
         match msg {
             Msg::Look | Msg::Open(None) | Msg::ExtractTo(None) | Msg::Save(None) | Msg::CopyTo(None) | Msg::Rar(None) | Msg::Folder(_, None) | Msg::Comment(None) => {}
             Msg::Folder(which, Some(dir)) => self.set_folder(which, dir.display().to_string()),
+            Msg::Erased(all, forever) => {
+                self.act(|s| {
+                    let said = match (all, forever) {
+                        (true, false) => l(s.lang, "Moved to the Recycle Bin.", "نُقل إلى سلة المحذوفات."),
+                        (true, true) => l(s.lang, "Deleted permanently.", "حُذف نهائيًا."),
+                        (false, _) => l(s.lang, "Not all of it could be deleted: it may be open in another program.", "تعذّر حذف الكل: ربما يكون مفتوحًا في برنامج آخر."),
+                    };
+                    s.say(said.to_owned(), !all);
+                });
+                self.reload();
+            }
             Msg::Comment(Some(text)) => {
                 let mut s = self.st.borrow_mut();
                 match text {

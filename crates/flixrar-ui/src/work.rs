@@ -482,6 +482,11 @@ pub fn copy_into(paths: &[PathBuf], dir: &Path) -> bool {
 
 /// Puts files in the Recycle Bin. False when some are still there.
 pub fn recycle(paths: &[PathBuf]) -> bool {
+    erase(paths, false)
+}
+
+/// Deletes them: to the Recycle Bin, or for good.
+pub fn erase(paths: &[PathBuf], forever: bool) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW};
     let mut from: Vec<u16> = paths.iter().flat_map(|p| PathBuf::from(full(p)).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>()).collect();
@@ -491,7 +496,8 @@ pub fn recycle(paths: &[PathBuf]) -> bool {
     op.wFunc = FO_DELETE;
     op.pFrom = from.as_ptr();
     // Windows still asks before it removes for good what the bin does not take.
-    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+    let bin = if forever { 0 } else { FOF_ALLOWUNDO | FOF_WANTNUKEWARNING };
+    op.fFlags = (FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | bin) as u16;
     // SAFETY: the list of paths ends in two zeros and outlives the call.
     unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
 }
@@ -663,6 +669,12 @@ mod tests {
 
     #[test]
     fn what_is_recycled_is_gone_from_its_place() {
+        let gone = std::env::temp_dir().join(format!("flixrar-erase-test-{}", std::process::id()));
+        std::fs::create_dir_all(gone.join("مجلد")).unwrap();
+        std::fs::write(gone.join("مجلد/a.txt"), "x").unwrap();
+        assert!(erase(&[gone.clone()], true));
+        assert!(!gone.exists());
+
         let file = std::env::temp_dir().join(format!("flixrar-recycle-test-{}.txt", std::process::id()));
         std::fs::write(&file, "x").unwrap();
         assert!(recycle(&[file.clone()]));

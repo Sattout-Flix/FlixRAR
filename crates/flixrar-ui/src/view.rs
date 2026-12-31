@@ -449,6 +449,9 @@ fn info(app: &Rc<App>, s: &State) -> El {
             .child_if(mount(&open.archive_path));
     }
     let compress = |n: usize| button(app, format!("{} ({n})", l(s, "Compress", "ضغط")), "", |a| a.add());
+    let erase = || button(app, l(s, "Delete", "حذف"), "", |a| a.ask_delete()).attr("title", "Delete");
+    // Files of a folder can go; drives, and the places of this computer, cannot.
+    let erasable = s.folder.is_some();
     match (&row, s.picked.len()) {
         (Some(row), _) => {
             let look = match row.kind {
@@ -468,9 +471,9 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child_if((!row.date.is_empty()).then(|| stat(s.t("Modified"), row.date.clone())))
                 .child(div("grow"));
             match row.kind {
-                Kind::Archive => panel.child(button(app, l(s, "Virus scan", "فحص فيروسات"), "", |a| a.scan())).child(open).children(extract(s.t("Extract Here"))).child_if(mount(std::path::Path::new(&row.path))),
+                Kind::Archive => panel.child(button(app, l(s, "Virus scan", "فحص فيروسات"), "", |a| a.scan())).child(open).child_if(erasable.then(erase)).children(extract(s.t("Extract Here"))).child_if(mount(std::path::Path::new(&row.path))),
                 Kind::Drive => panel.child(open.class("primary")),
-                _ => panel.child(open).child(compress(1).class("primary")),
+                _ => panel.child(open).child_if(erasable.then(erase)).child(compress(1).class("primary")),
             }
         }
         (None, 0) => panel
@@ -493,6 +496,7 @@ fn info(app: &Rc<App>, s: &State) -> El {
                 .child(words("h2", "", format!("{} {n}", l(s, "Chosen:", "المحدد:"))))
                 .child(stat(s.t("Size"), size(bytes)))
                 .child(div("grow"))
+                .child_if(erasable.then(erase))
                 .child(compress(n).class("primary"))
         }
     }
@@ -1116,9 +1120,9 @@ fn sheet(app: &Rc<App>, s: &State) -> Option<El> {
             .child(div("actions").child(button(app, l(s, "Replace", "استبدال"), "primary", |a| a.replace_parts())).child(close(app, s.t("Cancel")))),
         Sheet::New(new) => new_card(app, s, new),
         Sheet::Delete(all) => {
-            let names = all.iter().take(3).map(|p| state::isolate(p.rsplit('/').next().unwrap_or(p))).collect::<Vec<_>>().join(if s.rtl() { "، " } else { ", " });
+            let names = all.iter().take(3).map(|p| state::isolate(p.rsplit(['/', '\\']).next().unwrap_or(p))).collect::<Vec<_>>().join(if s.rtl() { "، " } else { ", " });
             div("sheet")
-                .child(words("h2", "", format!("{} ({})", l(s, "Delete from the archive?", "حذف من الأرشيف؟"), all.len())))
+                .child(words("h2", "", format!("{} ({})", if s.listing.is_some() { l(s, "Delete from the archive?", "حذف من الأرشيف؟") } else { l(s, "Delete?", "حذف؟") }, all.len())))
                 .child(words("p", "", format!("{names}{}", if all.len() > 3 { " …" } else { "" })))
                 .child(words("p", "", l(s, "It goes to the Recycle Bin, and can be restored from there.", "ينتقل إلى سلة المحذوفات، ويمكنك استعادته منها.")))
                 .child(div("actions").child(button(app, l(s, "Delete", "حذف"), "primary", |a| a.delete(false))).child(button(app, l(s, "Delete permanently", "حذف نهائي"), "", |a| a.delete(true))).child(close(app, s.t("Cancel"))))
