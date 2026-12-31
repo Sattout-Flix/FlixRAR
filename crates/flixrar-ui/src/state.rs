@@ -304,6 +304,8 @@ pub struct State {
     /// The line pressed last: where a range chosen with Shift begins.
     anchor: Option<String>,
     pressed: Option<(String, Instant)>,
+    /// The rectangle being dragged over the list, and what was chosen before it began.
+    pub band: Option<([f32; 4], HashSet<String>)>,
     pub sort: (Sort, bool),
     pub shown: usize,
     pub status: String,
@@ -643,6 +645,7 @@ impl App {
                 picked: HashSet::new(),
                 anchor: None,
                 pressed: None,
+                band: None,
                 sort: (Sort::Name, true),
                 shown: PAGE,
                 status: String::new(),
@@ -926,6 +929,36 @@ impl App {
         if twice {
             self.open_line(path);
         }
+    }
+
+    /// A rectangle dragged over the list: what it touches is chosen. With Ctrl those are turned
+    /// over in what was chosen, with Shift added to it. A press on no line chooses nothing.
+    pub fn band(&self, rect: [f32; 4], keys: &[String], done: bool) {
+        let (ctrl, shift) = (host::held(0x11), host::held(0x10));
+        self.act(|s| {
+            s.pressed = None;
+            let before = s.band.take().map(|b| b.1);
+            if done {
+                // A press on nothing; a rectangle that was dragged leaves what it chose.
+                if before.is_none() && !ctrl && !shift {
+                    s.picked.clear();
+                }
+                return;
+            }
+            let before = before.unwrap_or_else(|| s.picked.clone());
+            let touched: HashSet<String> = keys.iter().cloned().collect();
+            s.picked = if ctrl {
+                before.symmetric_difference(&touched).cloned().collect()
+            } else if shift {
+                before.union(&touched).cloned().collect()
+            } else {
+                touched
+            };
+            if let Some(first) = keys.first() {
+                s.anchor = Some(first.clone());
+            }
+            s.band = Some((rect, before));
+        });
     }
 
     /// The box before a line, which adds it or takes it away.

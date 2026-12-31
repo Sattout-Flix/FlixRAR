@@ -1,6 +1,7 @@
 //! A page that lives: its elements styled, laid out and painted, and what the
 //! pointer does to it. The window gives it pixels and events, nothing else.
 use skia_safe::Contains;
+mod band;
 mod edges;
 mod edit;
 mod focus;
@@ -85,6 +86,8 @@ pub struct Scene {
     popup: Option<popup::Popup>,
     /// What is dragged on (on_drag), by its key, while the button is held.
     holding: Option<u64>,
+    /// The rectangle dragged to choose in a list, while the button is held.
+    band: Option<band::Band>,
     /// The field typed in, while it has the focus.
     edit: Option<edit::Editing>,
     /// What else has the focus: an element that takes keys, pressed.
@@ -157,6 +160,7 @@ impl Scene {
             dragging: None,
             popup: None,
             holding: None,
+            band: None,
             edit: None,
             focused: None,
             start: None,
@@ -712,14 +716,15 @@ impl Scene {
 
     /// Whether something moves: then `tick` is called as often as the screen shows a picture.
     pub fn moving(&self) -> bool {
-        self.motion.moving() || !self.glides.is_empty()
+        self.motion.moving() || !self.glides.is_empty() || self.band_scrolls()
     }
 
     /// What moves, a step further. True while it still moves.
     pub fn tick(&mut self) -> bool {
         self.glide_on();
+        self.scroll_band();
         if !self.motion.moving() {
-            return !self.glides.is_empty();
+            return !self.glides.is_empty() || self.band_scrolls();
         }
         // Only what moves is styled again: from where it rests, to where it is now.
         let mut old = Vec::new();
@@ -981,7 +986,8 @@ impl Scene {
             }
         }
         let chose = self.drag_field(x, y);
-        let lit = self.popup.is_some() && self.popup_moved(&self.hit(x, y)) || chose;
+        let banded = self.drag_band(x, y);
+        let lit = self.popup.is_some() && self.popup_moved(&self.hit(x, y)) || chose || banded;
         let hover: std::collections::HashSet<u64> = self.hit(x, y).into_iter().map(|n| self.tree.nodes[n].key).collect();
         for n in self.hit(x, y) {
             if let Some(f) = &self.tree.nodes[n].el.on_move {
@@ -1054,6 +1060,8 @@ impl Scene {
         if let Some(&n) = chain.iter().find(|&&n| self.tree.nodes[n].el.on_drag.is_some()) {
             self.holding = Some(self.tree.nodes[n].key);
             self.drag_to(n, x, y);
+        } else if field.is_none() {
+            self.press_band(&chain, x, y);
         }
         // A select opens its list as the button goes down.
         let opens = if shut { None } else { chain.iter().copied().find(|&n| self.tree.nodes[n].el.tag == "select") };
@@ -1168,7 +1176,8 @@ impl Scene {
 
     /// The window was left, or Escape pressed: a drag is given up.
     pub fn cancel_drag(&mut self) -> bool {
-        self.end_drag(false)
+        let banded = self.end_band();
+        self.end_drag(false) || banded
     }
 
     /// The button came up: a click on what is under it, as the browser clicks.
@@ -1178,6 +1187,15 @@ impl Scene {
         }
         self.end_drag(true);
         self.release_field();
+        // A rectangle that was dragged clicks nothing.
+        if self.end_band() {
+            let was = std::mem::take(&mut self.states.active);
+            let flipped = self.nodes_of(&was);
+            if !self.restyle_flipped(flipped) {
+                self.rebuild();
+            }
+            return;
+        }
         let was: std::collections::HashSet<u64> = std::mem::take(&mut self.states.active);
         let mut flipped = self.nodes_of(&was);
         // A drag of a slider ends; it clicks nothing.
@@ -1467,7 +1485,7 @@ fn alike(a: &El, b: &El, at: &mut usize, changed: &mut Vec<usize>, words: &mut V
         (None, None) => true,
         _ => false,
     };
-    let handlers = |e: &El| [e.on_click.is_some(), e.on_change.is_some(), e.on_input.is_some(), e.on_move.is_some(), e.on_drag.is_some(), e.on_outside.is_some(), e.on_edit.is_some(), e.on_commit.is_some(), e.on_key.is_some(), e.on_blur.is_some(), e.on_drop.is_some(), e.on_files.is_some()];
+    let handlers = |e: &El| [e.on_click.is_some(), e.on_change.is_some(), e.on_input.is_some(), e.on_move.is_some(), e.on_drag.is_some(), e.on_outside.is_some(), e.on_edit.is_some(), e.on_commit.is_some(), e.on_key.is_some(), e.on_blur.is_some(), e.on_drop.is_some(), e.on_files.is_some(), e.on_band.is_some()];
     // A picture of another size is laid out otherwise: the page is built anew.
     if !pictures || a.tag != b.tag || a.key != b.key || a.kids.len() != b.kids.len() || handlers(a) != handlers(b) || a.get("src") != b.get("src") || a.text.is_some() != b.text.is_some() {
         return false;
@@ -1499,6 +1517,7 @@ fn adopt(tree: &mut Tree, el: &El, at: &mut usize) {
     node.on_blur = el.on_blur.clone();
     node.on_drop = el.on_drop.clone();
     node.on_files = el.on_files.clone();
+    node.on_band = el.on_band.clone();
     if node.style != el.style {
         node.style = el.style.clone();
     }

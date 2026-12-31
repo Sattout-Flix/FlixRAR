@@ -15,6 +15,10 @@ pub enum Event {
     Move(f32, f32),
     /// A select's option chosen from its list: the option's value.
     Pick(String),
+    /// A rectangle dragged over the element to choose in it: its left, top, width and height
+    /// from the corner of what the element holds (none when it ends), the keys of the elements in
+    /// it that are touched, and whether the button came up. All empty and done: a press on none.
+    Band([f32; 4], Vec<String>, bool),
     /// The button held down on the element and the pointer moved, as a pointer it captured:
     /// where the pointer is from the element's corner, outside it too, and the element's
     /// width and height, in pixels of the page.
@@ -170,6 +174,7 @@ pub struct El {
     pub on_blur: Option<Handler>,
     pub on_drop: Option<Handler>,
     pub on_files: Option<Handler>,
+    pub on_band: Option<Handler>,
     /// What the slider or field holds.
     pub value: Option<f64>,
     pub range: Option<(f64, f64)>,
@@ -299,6 +304,15 @@ impl El {
     }
 
     /// Something pressed away from the element, the wheel turned away from it, or the window resized.
+    pub fn on_band(mut self, f: impl Fn([f32; 4], &[String], bool) + 'static) -> Self {
+        self.on_band = Some(Rc::new(move |e| {
+            if let Event::Band(rect, keys, done) = e {
+                f(*rect, keys, *done);
+            }
+        }));
+        self
+    }
+
     pub fn on_outside(mut self, f: impl Fn(f32, f32) + 'static) -> Self {
         self.on_outside = Some(Rc::new(move |e| {
             if let Event::Outside(x, y) = e {

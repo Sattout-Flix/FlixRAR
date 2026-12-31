@@ -313,6 +313,12 @@ fn files_view(app: &Rc<App>, s: &State) -> El {
         let more = l(s, "Show more", "عرض المزيد");
         table = table.child(words("div", "more", format!("{more} ({})", list.len() - s.shown)).on_click(move || a.act(|s| s.shown += PAGE)));
     }
+    if let Some(([x, y, w, h], _)) = s.band {
+        let px = |v: f32| format!("{v}px");
+        table = table.child(div("band").var("left", px(x)).var("top", px(y)).var("width", px(w)).var("height", px(h)));
+    }
+    let marks = app.clone();
+    table = table.on_band(move |rect, keys, done| marks.band(rect, keys, done));
     if list.is_empty() {
         table = table.child(words("div", "none", if s.search.trim().is_empty() { l(s, "Nothing here", "لا يوجد شيء هنا") } else { l(s, "Nothing found", "لا توجد نتائج") }));
     }
@@ -338,23 +344,31 @@ fn line(app: &Rc<App>, s: &State, n: usize, row: &Row, inside: bool) -> El {
         Kind::Drive => format!("{} {}", l(s, "Free:", "المتاح:"), ltr(size(row.free))),
         _ => ltr(row.date.clone()),
     };
+    // As Explorer's list: a chosen line is dragged from anywhere in it, another by its name;
+    // elsewhere in a line that is not chosen, a rectangle is dragged over the lines.
+    let chosen = s.picked.contains(&row.path) && s.band.is_none();
+    let drags = |it: El| {
+        let (app, end, path) = (hold.clone(), drop.clone(), held.clone());
+        it.on_drag(move |x, y, _, _| app.hold(&path, x, y)).on_drop(move |_| end.let_go())
+    };
+    let name = if row.kind == Kind::Drive { state::isolate(&row.name) } else { ltr(row.name.clone()) };
+    let grab = div("grab").child(icon(look)).child(words("span", "", name));
+    let grab = if chosen { grab } else { drags(grab) };
+    let cells = div("cells")
+        .on_click(move || press.press(&pressed))
+        .child(div("c name").class_if("dir", row.kind != Kind::File).child(grab))
+        .child(words("div", "c size", sizes))
+        .child(words("div", "c kind", kind_of(s, row)))
+        .child_if(inside.then(|| words("div", "c packed", row.packed.map(|p| ltr(size(p))).unwrap_or_default())))
+        .child(words("div", "c date", date));
+    let cells = if chosen { drags(cells) } else { cells };
     // The box is beside what is pressed and dragged, not in it: it only adds the line.
     div("tr row")
         .key(row.path.clone())
         .id(&format!("row-{n}"))
         .class_if("sel", s.picked.contains(&row.path))
         .child(pick(s.picked.contains(&row.path)).on_click(move || check.check(&checked)))
-        .child(
-            div("cells")
-                .on_click(move || press.press(&pressed))
-                .on_drag(move |x, y, _, _| hold.hold(&held, x, y))
-                .on_drop(move |_| drop.let_go())
-                .child(div("c name").class_if("dir", row.kind != Kind::File).child(icon(look)).child(words("span", "", if row.kind == Kind::Drive { state::isolate(&row.name) } else { ltr(row.name.clone()) })))
-                .child(words("div", "c size", sizes))
-                .child(words("div", "c kind", kind_of(s, row)))
-                .child_if(inside.then(|| words("div", "c packed", row.packed.map(|p| ltr(size(p))).unwrap_or_default())))
-                .child(words("div", "c date", date)),
-        )
+        .child(cells)
 }
 
 /// How the names of a .zip are read: old ones do not say it.

@@ -644,6 +644,10 @@ impl Host {
                 host.refresh();
             }
             let more = host.page.scene.tick();
+            // A list that scrolled under a rectangle chose otherwise.
+            if host.page.dirty.take() {
+                host.refresh();
+            }
             host.show(window);
             more
         });

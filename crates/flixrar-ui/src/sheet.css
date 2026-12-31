@@ -54,7 +54,9 @@ svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width:
 .tr { display: flex; align-items: center; gap: 10px; height: 36px; flex: none; padding: 0 12px; }
 .th { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--subtle); font-size: 12px; height: 32px; }
 .th .c:hover { color: var(--fg); cursor: pointer; }
-.rows { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.rows { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; position: relative; }
+.band { position: absolute; background: rgba(255,122,0,.14); border: 1px solid var(--accent); border-radius: 2px; pointer-events: none; }
+.grab { min-width: 0; display: flex; align-items: center; gap: 9px; }
 .row:hover { background: var(--hover); }
 .row.sel { background: rgba(255,122,0,.16); }
 .cells { flex: 1; min-width: 0; height: 36px; display: flex; align-items: center; gap: 10px; }
