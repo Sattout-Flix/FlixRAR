@@ -2763,10 +2763,17 @@ fn plain_text(raw: &[u8]) -> String {
     text.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect()
 }
 
-/// What the side shows of a text: a few lines, with nothing in them that is no letter.
+/// How many lines of a text the side can be scrolled through.
+pub const PEEK_LINES: usize = 500;
+
+/// What the side shows of a text: its beginning, with nothing in it that is no letter.
 fn first_lines(text: &str) -> String {
-    let line = |l: &str| l.replace('\t', "    ").chars().filter(|c| !c.is_control()).take(200).collect::<String>();
-    text.lines().take(40).map(line).collect::<Vec<_>>().join("\n")
+    let line = |l: &str| l.replace('\t', "    ").chars().filter(|c| !c.is_control()).take(500).collect::<String>();
+    let mut lines: Vec<String> = text.lines().take(PEEK_LINES).map(line).collect();
+    if text.lines().nth(PEEK_LINES).is_some() {
+        lines.push("\u{2026}".to_owned());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

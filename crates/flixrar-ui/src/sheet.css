@@ -166,9 +166,9 @@ body.light .maker .eyebrow { color: #b34700; }
 .peek.mid { align-items: center; justify-content: center; }
 .peek.mid .ic { width: 40px; height: 40px; }
 .peek img { width: 100%; height: 100%; object-fit: contain; }
-.peek.text { padding: 9px 11px; font-size: 12px; line-height: 18px; color: var(--muted); direction: ltr; text-align: left; }
+.peek.text { padding: 9px 11px; font-size: 12px; line-height: 18px; color: var(--muted); direction: ltr; text-align: left; overflow-y: auto; }
 .peek.text.rtlt { direction: rtl; text-align: right; }
-.peek.text div { flex: none; white-space: nowrap; overflow: hidden; }
+.peek.text div { flex: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .photo { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px; background: var(--well); color: var(--muted); }
 .photo img { width: 100%; height: 100%; object-fit: contain; }
 .over { position: absolute; top: 0; left: 0; right: 0; }

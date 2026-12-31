@@ -4,7 +4,7 @@ module.exports = {
   name: "FlixRAR",
   repo: "Sattout-Flix/FlixRAR",
   setup: "FlixRAR-windows-x64-setup.exe",
-  version: "1.1.4",                       // shown until GitHub answers with the newest one
+  version: "1.1.5",                       // shown until GitHub answers with the newest one
   accent: "#FF7A00",
   site: "https://sattout-flix.github.io/FlixRAR/",
   title: ["FlixRAR: برنامج فتح ملفات RAR وZIP وفك الضغط مجانًا", "FlixRAR: free RAR, ZIP and 7Z opener for Windows"],

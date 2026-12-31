@@ -408,7 +408,8 @@ fn info(app: &Rc<App>, s: &State) -> El {
     if let Some(open) = &s.listing {
         if let Some(row) = &row {
             let peek = match s.peek.as_ref().filter(|p| p.0 == row.path).map(|p| &p.2) {
-                Some(Peek::Text(text)) => note_box(text),
+                // Another file is shown from its beginning.
+                Some(Peek::Text(text)) => note_box(text).key(format!("peek:{}", row.path)),
                 Some(Peek::Picture(name)) => div("peek").child(img(name)),
                 Some(Peek::Loading) => div("peek mid").child(words("span", "", s.t("Loading..."))),
                 _ => {
@@ -508,8 +509,11 @@ fn saved(open: &flixrar_core::ArchiveListing) -> Option<f64> {
 
 /// The first lines of a comment, on the side its letters begin.
 fn note_box(text: &str) -> El {
-    div("peek text").class_if("rtlt", starts_rtl(text)).children(text.lines().take(40).map(|t| words("div", "", if t.is_empty() { " " } else { t })))
+    div("peek text").class_if("rtlt", starts_rtl(text)).children(text.lines().take(PEEK_LINES + 1).map(|t| words("div", "", if t.is_empty() { " " } else { t })))
 }
+
+/// As many lines of a file as the side holds; a line past them says that there is more.
+const PEEK_LINES: usize = state::PEEK_LINES;
 
 fn starts_rtl(text: &str) -> bool {
     text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| ('\u{0590}'..='\u{08FF}').contains(&c))
